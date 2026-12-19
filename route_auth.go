@@ -21,10 +21,16 @@ func routerAuth(user, passwd string, router fiber.Router, urlPrefix string) {
 		Users: map[string]string{user: passwd},
 		Realm: "Coffee Time",
 		Unauthorized: func(c *fiber.Ctx) error {
+			reqPath := path.Clean("/" + c.Path())
 			for _, item := range authFreeRouters {
-				if strings.HasPrefix(c.Path(), path.Join(urlPrefix, item)) {
+				if reqPath == path.Clean(path.Join(urlPrefix, item)) {
 					return c.Next()
 				}
+			}
+			// topic routes carry their own Bearer auth; segment-boundary exempt
+			topicPrefix := path.Clean(path.Join(urlPrefix, "/topic")) + "/"
+			if strings.HasPrefix(reqPath, topicPrefix) {
+				return c.Next()
 			}
 			return c.Status(418).SendString("I'm a teapot")
 		},

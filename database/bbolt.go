@@ -114,7 +114,7 @@ func bboltSetup(dataDir string) {
 	dbOnce.Do(func() {
 		logger.Infof("init database [%s]...", dataDir)
 		if _, err := os.Stat(dataDir); os.IsNotExist(err) {
-			if err = os.MkdirAll(dataDir, 0755); err != nil {
+			if err = os.MkdirAll(dataDir, 0700); err != nil {
 				logger.Fatalf("failed to create database storage dir(%s): %v", dataDir, err)
 			}
 		} else if err != nil {

@@ -16,7 +16,7 @@ tasks:
       - mkdir dist
   copy-resource:
     cmds:
-      - for file in deploy/*; do if [ -f "$file" ]; then cp "$file" dist/; fi; done
+      - for file in deploy/Dockerfile deploy/bark-server.service deploy/docker-compose.yaml deploy/entrypoint.sh; do cp "$file" dist/; done
   build-tpl:
     label: build-{{.TASK}}
     cmds:
