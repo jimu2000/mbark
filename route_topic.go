@@ -27,6 +27,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -38,6 +39,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -65,17 +67,20 @@ var (
 	errTopicTooManyListeners = errors.New("topic subscriber limit reached")
 	errTopicTooManyTopics    = errors.New("topic limit reached")
 	errTopicBadCursor        = errors.New("invalid cursor")
+	errTopicCursorExpired    = errors.New("cursor expired")
 )
 
 var topicSSESlots = make(chan struct{}, topicMaxGlobalSubs)
 
 type topicMsg struct {
 	ID   uint64          `json:"id"`
+	Gen  string          `json:"generation"`
 	TS   int64           `json:"ts"`
 	Data json.RawMessage `json:"data"`
 }
 
 type topicState struct {
+	gen      string // 生命周期标识, topic 重建后变化, 防游标跨生命周期复用
 	nextID   uint64
 	ring     []topicMsg
 	subs     map[chan topicMsg]struct{}
@@ -90,6 +95,29 @@ type topicBroker struct {
 	now    func() time.Time // 测试可注入
 }
 
+// topicCursor 游标 = generation:id; present=false 表示无游标(新订阅)。
+type topicCursor struct {
+	gen     string
+	id      uint64
+	present bool
+}
+
+func (cur topicCursor) String() string {
+	if !cur.present {
+		return ""
+	}
+	return cur.gen + ":" + strconv.FormatUint(cur.id, 10)
+}
+
+func newTopicGeneration() string {
+	var buf [8]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		// crypto/rand 失败极罕见; 退化为纳秒时间戳, 仍保证重建后大概率不同。
+		return strconv.FormatInt(time.Now().UnixNano(), 16)
+	}
+	return hex.EncodeToString(buf[:])
+}
+
 func newTopicBroker() *topicBroker {
 	return &topicBroker{topics: make(map[string]*topicState), now: time.Now}
 }
@@ -100,6 +128,7 @@ var globalTopicBroker = newTopicBroker()
 func (b *topicBroker) gcLocked() {
 	cutoff := b.now().Add(-topicIdleGC)
 	for name, st := range b.topics {
+		b.pruneLocked(st)
 		if len(st.subs) == 0 && st.lastSeen.Before(cutoff) {
 			delete(b.topics, name)
 		}
@@ -114,7 +143,7 @@ func (b *topicBroker) state(topic string) (*topicState, error) {
 		if len(b.topics) >= topicMaxTopics {
 			return nil, errTopicTooManyTopics
 		}
-		st = &topicState{subs: make(map[chan topicMsg]struct{})}
+		st = &topicState{gen: newTopicGeneration(), subs: make(map[chan topicMsg]struct{})}
 		b.topics[topic] = st
 	}
 	st.lastSeen = b.now()
@@ -157,7 +186,7 @@ func (b *topicBroker) publish(topic string, payload json.RawMessage) (topicMsg, 
 
 	b.pruneLocked(st)
 	st.nextID++
-	msg := topicMsg{ID: st.nextID, TS: now.Unix(), Data: payload}
+	msg := topicMsg{ID: st.nextID, Gen: st.gen, TS: now.Unix(), Data: payload}
 	st.ring = append(st.ring, msg)
 	if len(st.ring) > topicRingSize {
 		st.ring = append([]topicMsg(nil), st.ring[len(st.ring)-topicRingSize:]...)
@@ -181,11 +210,37 @@ func (b *topicBroker) publish(topic string, payload json.RawMessage) (topicMsg, 
 	return msg, len(st.subs), nil
 }
 
+// validateCursorLocked 校验游标属于当前生命周期且未过期 (调用方持锁, 已 prune)。
+// 过期 = since 之后已有消息被环形缓冲裁剪, 续传会静默漏消息, 须显式报错让客户端 resync。
+func validateCursorLocked(st *topicState, cur topicCursor) error {
+	if !cur.present {
+		return nil
+	}
+	if cur.gen != st.gen || cur.id > st.nextID {
+		return errTopicBadCursor
+	}
+	if cur.id > 0 {
+		oldest := st.nextID + 1
+		if len(st.ring) > 0 {
+			oldest = st.ring[0].ID
+		}
+		if cur.id+1 < oldest {
+			return errTopicCursorExpired
+		}
+	}
+	return nil
+}
+
 // subscribe 原子地登记订阅并收集 since 之后的补发消息, 避免漏/重。
-func (b *topicBroker) subscribe(topic string, since uint64) (chan topicMsg, []topicMsg, error) {
+func (b *topicBroker) subscribe(topic string, cur topicCursor) (chan topicMsg, []topicMsg, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if st, ok := b.topics[topic]; (!ok && since != 0) || (ok && since > st.nextID) {
+	if st, ok := b.topics[topic]; ok {
+		b.pruneLocked(st)
+		if err := validateCursorLocked(st, cur); err != nil {
+			return nil, nil, err
+		}
+	} else if cur.present {
 		return nil, nil, errTopicBadCursor
 	}
 	st, err := b.state(topic)
@@ -195,12 +250,11 @@ func (b *topicBroker) subscribe(topic string, since uint64) (chan topicMsg, []to
 	if len(st.subs) >= topicMaxSubscribers {
 		return nil, nil, errTopicTooManyListeners
 	}
-	b.pruneLocked(st)
 	ch := make(chan topicMsg, topicQueueSize)
 	st.subs[ch] = struct{}{}
 	var replay []topicMsg
 	for _, m := range st.ring {
-		if m.ID > since {
+		if m.ID > cur.id {
 			replay = append(replay, m)
 		}
 	}
@@ -220,30 +274,30 @@ func (b *topicBroker) unsubscribe(topic string, ch chan topicMsg) {
 	}
 }
 
-// poll 返回 since 之后 TTL 内的消息与当前最大 id (无消息时回 since)。
-func (b *topicBroker) poll(topic string, since uint64) ([]topicMsg, uint64, error) {
+// poll 返回游标之后 TTL 内的消息与新游标 (无消息时回原游标; 无游标且无消息回空)。
+func (b *topicBroker) poll(topic string, cur topicCursor) ([]topicMsg, topicCursor, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	st, ok := b.topics[topic]
 	if !ok {
-		if since != 0 {
-			return nil, since, errTopicBadCursor
+		if cur.present {
+			return nil, cur, errTopicBadCursor
 		}
-		return []topicMsg{}, 0, nil
+		return []topicMsg{}, topicCursor{}, nil
 	}
-	if since > st.nextID {
-		return nil, since, errTopicBadCursor
+	b.pruneLocked(st)
+	if err := validateCursorLocked(st, cur); err != nil {
+		return nil, cur, err
 	}
 	st.lastSeen = b.now()
-	b.pruneLocked(st)
-	next := since
+	next := topicCursor{gen: st.gen, id: cur.id, present: true}
 	var out []topicMsg
 	for _, m := range st.ring {
-		if m.ID > since {
+		if m.ID > cur.id {
 			out = append(out, m)
 		}
-		if m.ID > next {
-			next = m.ID
+		if m.ID > next.id {
+			next.id = m.ID
 		}
 	}
 	if out == nil {
@@ -309,18 +363,39 @@ func topicGuard(c *fiber.Ctx, kind string) (string, bool) {
 
 func writeSSEFrame(w *bufio.Writer, m topicMsg) error {
 	// data 为已校验的原始 JSON, 单行输出 (publish 时已 compact)。
-	if _, err := fmt.Fprintf(w, "id: %d\nevent: wake\ndata: %s\n\n", m.ID, string(m.Data)); err != nil {
+	if _, err := fmt.Fprintf(w, "id: %s:%d\nevent: wake\ndata: %s\n\n", m.Gen, m.ID, string(m.Data)); err != nil {
 		return err
 	}
 	return w.Flush()
 }
 
-// parseCursor 严格解析游标: 空=0, 非数字/负数/溢出返回 error (不静默回退 0 全量重放)。
-func parseCursor(v string) (uint64, error) {
+// parseCursor 严格解析游标 generation:id: 空=无游标; 纯数字旧游标拒绝
+// (无法区分生命周期); generation 须 16 位小写 hex, id 须纯 ASCII 数字
+// (拒 +1/负数/空格/溢出, 不静默回退全量重放)。
+func parseCursor(v string) (topicCursor, error) {
 	if v == "" {
-		return 0, nil
+		return topicCursor{}, nil
 	}
-	return strconv.ParseUint(v, 10, 64)
+	gen, idStr, ok := strings.Cut(v, ":")
+	if !ok || len(gen) != 16 || idStr == "" || len(idStr) > 20 {
+		return topicCursor{}, errTopicBadCursor
+	}
+	for i := 0; i < len(gen); i++ {
+		c := gen[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return topicCursor{}, errTopicBadCursor
+		}
+	}
+	for i := 0; i < len(idStr); i++ {
+		if idStr[i] < '0' || idStr[i] > '9' {
+			return topicCursor{}, errTopicBadCursor
+		}
+	}
+	n, err := strconv.ParseUint(idStr, 10, 64)
+	if err != nil {
+		return topicCursor{}, errTopicBadCursor
+	}
+	return topicCursor{gen: gen, id: n, present: true}, nil
 }
 
 func topicRoutes(router fiber.Router) {
@@ -351,7 +426,7 @@ func topicRoutes(router fiber.Router) {
 		if err != nil {
 			return topicFail(c, fiber.StatusInternalServerError, "publish failed")
 		}
-		return c.JSON(data(map[string]interface{}{"id": msg.ID, "subscribers": subs}))
+		return c.JSON(data(map[string]interface{}{"id": msg.ID, "cursor": msg.Gen + ":" + strconv.FormatUint(msg.ID, 10), "subscribers": subs}))
 	})
 
 	router.Get("/topic/:topic/subscribe", func(c *fiber.Ctx) error {
@@ -360,21 +435,33 @@ func topicRoutes(router fiber.Router) {
 			return nil
 		}
 		cursor := c.Get("Last-Event-ID")
+		fromHeader := cursor != ""
 		if cursor == "" {
 			cursor = c.Query("since")
 		}
 		since, err := parseCursor(cursor)
 		if err != nil {
-			return topicFail(c, fiber.StatusBadRequest, "invalid Last-Event-ID")
+			if fromHeader {
+				return topicFail(c, fiber.StatusBadRequest, "invalid Last-Event-ID")
+			}
+			return topicFail(c, fiber.StatusBadRequest, "invalid since")
 		}
 		select {
 		case topicSSESlots <- struct{}{}:
 		default:
 			return topicFail(c, fiber.StatusTooManyRequests, "global subscriber limit reached")
 		}
+		// 槽位释放必须恰好一次且不依赖流回调一定执行: sync.Once 防重复释放
+		// (Gemini 补丁的 bool 非原子), 看门狗在回调迟迟未启动时回收槽位+订阅,
+		// 防全局槽位永久泄漏打满 512 后全站 429。
+		var slotOnce sync.Once
+		releaseSlot := func() { slotOnce.Do(func() { <-topicSSESlots }) }
 		ch, replay, err := globalTopicBroker.subscribe(topic, since)
 		if err != nil {
-			<-topicSSESlots
+			releaseSlot()
+		}
+		if errors.Is(err, errTopicCursorExpired) {
+			return topicFail(c, fiber.StatusGone, "cursor expired, resync without Last-Event-ID")
 		}
 		if errors.Is(err, errTopicBadCursor) {
 			return topicFail(c, fiber.StatusBadRequest, "invalid Last-Event-ID")
@@ -389,8 +476,17 @@ func topicRoutes(router fiber.Router) {
 		c.Set("Cache-Control", "no-cache")
 		c.Set("Connection", "keep-alive")
 		c.Set("X-Accel-Buffering", "no")
+		var started int32
+		watchdog := time.AfterFunc(30*time.Second, func() {
+			if atomic.LoadInt32(&started) == 0 {
+				globalTopicBroker.unsubscribe(topic, ch)
+				releaseSlot()
+			}
+		})
 		c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
-			defer func() { <-topicSSESlots }()
+			atomic.StoreInt32(&started, 1)
+			watchdog.Stop()
+			defer releaseSlot()
 			defer globalTopicBroker.unsubscribe(topic, ch)
 			for _, m := range replay {
 				if err := writeSSEFrame(w, m); err != nil {
@@ -432,13 +528,16 @@ func topicRoutes(router fiber.Router) {
 			return topicFail(c, fiber.StatusBadRequest, "invalid since")
 		}
 		msgs, next, err := globalTopicBroker.poll(topic, since)
+		if errors.Is(err, errTopicCursorExpired) {
+			return topicFail(c, fiber.StatusGone, "cursor expired, resync without since")
+		}
 		if errors.Is(err, errTopicBadCursor) {
 			return topicFail(c, fiber.StatusBadRequest, "invalid since")
 		}
 		if err != nil {
 			return topicFail(c, fiber.StatusInternalServerError, "poll failed")
 		}
-		return c.JSON(data(map[string]interface{}{"messages": msgs, "next_id": next}))
+		return c.JSON(data(map[string]interface{}{"messages": msgs, "next_id": next.id, "cursor": next.String()}))
 	})
 }
 

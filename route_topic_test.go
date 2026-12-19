@@ -39,13 +39,14 @@ func TestBrokerPublishReplayPoll(t *testing.T) {
 			t.Fatalf("publish %d: id=%d err=%v", i, msg.ID, err)
 		}
 	}
-	_, replay, err := b.subscribe("muse-2", 1)
+	gen := b.topics["muse-2"].gen
+	_, replay, err := b.subscribe("muse-2", topicCursor{gen: gen, id: 1, present: true})
 	if err != nil || len(replay) != 2 || replay[0].ID != 2 || replay[1].ID != 3 {
 		t.Fatalf("replay since=1: %+v err=%v", replay, err)
 	}
-	msgs, next, _ := b.poll("muse-2", 0)
-	if len(msgs) != 3 || next != 3 {
-		t.Fatalf("poll: %d msgs next=%d", len(msgs), next)
+	msgs, next, _ := b.poll("muse-2", topicCursor{})
+	if len(msgs) != 3 || next.id != 3 || next.gen != gen {
+		t.Fatalf("poll: %d msgs next=%+v", len(msgs), next)
 	}
 }
 
@@ -60,11 +61,11 @@ func TestBrokerRateLimitAndSubscriberLimit(t *testing.T) {
 		t.Fatalf("want rate limited, got %v", err)
 	}
 	for i := 0; i < topicMaxSubscribers; i++ {
-		if _, _, err := b.subscribe("t", 0); err != nil {
+		if _, _, err := b.subscribe("t", topicCursor{}); err != nil {
 			t.Fatalf("subscribe %d: %v", i, err)
 		}
 	}
-	if _, _, err := b.subscribe("t", 0); err != errTopicTooManyListeners {
+	if _, _, err := b.subscribe("t", topicCursor{}); err != errTopicTooManyListeners {
 		t.Fatalf("want subscriber limit, got %v", err)
 	}
 }
@@ -74,7 +75,7 @@ func TestBrokerSlowConsumerDropsOldest(t *testing.T) {
 	// 放宽限速干扰: 直接推进假时钟。
 	base := time.Now()
 	b.now = func() time.Time { return base }
-	ch, _, err := b.subscribe("t", 0)
+	ch, _, err := b.subscribe("t", topicCursor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +130,7 @@ func TestTopicHandlersAuthSeparation(t *testing.T) {
 	if code, body := do("POST", "/topic/muse-2/publish", pub, `{"task_id":"x"}`); code != 200 {
 		t.Fatalf("pub publish: %d %s", code, body)
 	}
-	if code, body := do("GET", "/topic/muse-2/poll?since=0", sub, ""); code != 200 ||
+	if code, body := do("GET", "/topic/muse-2/poll", sub, ""); code != 200 ||
 		!strings.Contains(body, `"task_id":"x"`) {
 		t.Fatalf("sub poll: %d %s", code, body)
 	}
@@ -155,19 +156,20 @@ func TestTopicHandlersFailClosedWithoutSecret(t *testing.T) {
 }
 
 func TestTopicBadCursorRejected(t *testing.T) {
-	for _, v := range []string{"invalid", "-1", "99999999999999999999999", "1.5", " 1"} {
+	for _, v := range []string{"invalid", "-1", "5", "+1", "0123456789abcdef:+1", "0123456789abcdef:-1", "0123456789abcdef:99999999999999999999999", "0123456789abcdef:1.5", "0123456789abcdef: 1", "XYZ:1", ":1", "0123456789abcdef:"} {
 		if _, err := parseCursor(v); err == nil {
 			t.Fatalf("parseCursor(%q) should fail", v)
 		}
 	}
 	b := newTopicBroker()
-	if _, _, err := b.subscribe("t1", 5); err == nil {
+	future := topicCursor{gen: "0123456789abcdef", id: 5, present: true}
+	if _, _, err := b.subscribe("t1", future); err == nil {
 		t.Fatal("future cursor subscribe should fail")
 	}
-	if _, _, err := b.poll("unknown", 5); err == nil {
+	if _, _, err := b.poll("unknown", future); err == nil {
 		t.Fatal("future cursor poll should fail")
 	}
-	if _, _, err := b.poll("unknown", 0); err != nil {
+	if _, _, err := b.poll("unknown", topicCursor{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(b.topics) != 0 {
@@ -179,7 +181,7 @@ func TestTopicStateGC(t *testing.T) {
 	b := newTopicBroker()
 	now := time.Unix(1000000, 0)
 	b.now = func() time.Time { return now }
-	ch, _, err := b.subscribe("idle", 0)
+	ch, _, err := b.subscribe("idle", topicCursor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,5 +198,52 @@ func TestTopicStateGC(t *testing.T) {
 	b.mu.Unlock()
 	if len(b.topics) != 0 {
 		t.Fatal("idle topic should be GC'd")
+	}
+}
+
+
+// generation 防 ID 重用: topic 回收重建后旧游标必须被拒, 即使新 nextID 已超过旧 id。
+func TestTopicGenerationPreventsCursorReuse(t *testing.T) {
+	b := newTopicBroker()
+	now := time.Unix(2000000, 0)
+	b.now = func() time.Time { return now }
+	m1, _, _ := b.publish("t", json.RawMessage(`{}`))
+	old := topicCursor{gen: m1.Gen, id: m1.ID, present: true}
+	now = now.Add(topicIdleGC + time.Second)
+	b.mu.Lock(); b.gcLocked(); b.mu.Unlock()
+	if len(b.topics) != 0 { t.Fatal("topic should be GC'd") }
+	for i := 0; i < 3; i++ { // 新生命周期 nextID=3 > old.id=1, 纯数字游标会误续传
+		now = now.Add(100 * time.Millisecond)
+		b.publish("t", json.RawMessage(`{}`))
+	}
+	if b.topics["t"].gen == m1.Gen { t.Fatal("generation must change on recreate") }
+	if _, _, err := b.subscribe("t", old); err != errTopicBadCursor {
+		t.Fatalf("stale generation subscribe: %v", err)
+	}
+	if _, _, err := b.poll("t", old); err != errTopicBadCursor {
+		t.Fatalf("stale generation poll: %v", err)
+	}
+}
+
+// 过期游标: since 之后消息已被裁剪 -> errTopicCursorExpired, 不静默漏消息。
+func TestTopicExpiredCursor(t *testing.T) {
+	b := newTopicBroker()
+	now := time.Unix(3000000, 0)
+	b.now = func() time.Time { return now }
+	m1, _, _ := b.publish("t", json.RawMessage(`{}`))
+	now = now.Add(topicRingTTL + time.Second)
+	b.publish("t", json.RawMessage(`{}`)) // prune 掉 id=1
+	cur := topicCursor{gen: m1.Gen, id: 0, present: true}
+	_ = cur
+	stale := topicCursor{gen: m1.Gen, id: 1, present: true}
+	// id=1 已收到, 下一条 id=2 在环内: 不过期
+	if _, _, err := b.poll("t", stale); err != nil { t.Fatalf("not expired: %v", err) }
+	now = now.Add(topicRingTTL + time.Second)
+	b.publish("t", json.RawMessage(`{}`)) // prune 掉 id=2, stale 续传会漏 id=2
+	if _, _, err := b.poll("t", stale); err != errTopicCursorExpired {
+		t.Fatalf("want expired, got %v", err)
+	}
+	if _, _, err := b.subscribe("t", stale); err != errTopicCursorExpired {
+		t.Fatalf("want expired subscribe, got %v", err)
 	}
 }
