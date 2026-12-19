@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.5.3 (2026-12-20)
+- Security: generation 改 128-bit 随机且 rand 失败拒绝建 topic (不降级时间戳); gen:0 游标纳入过期检查、ring 清空后旧游标 410; SSE watchdog 改 CAS 三态防提前释放槽位击穿全局上限; subscribe 失败单块 return; ID 耗尽拒绝回绕。
+
 ## v2.5.2 (2026-12-19)
 - Security: topic generation cursor (generation:id) prevents ID-reuse across GC/recreate; expired cursor returns 410 instead of silent message loss; SSE slot release via sync.Once + watchdog against slot leak; gcLocked prunes expired ring.
 

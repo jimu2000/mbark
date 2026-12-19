@@ -156,13 +156,13 @@ func TestTopicHandlersFailClosedWithoutSecret(t *testing.T) {
 }
 
 func TestTopicBadCursorRejected(t *testing.T) {
-	for _, v := range []string{"invalid", "-1", "5", "+1", "0123456789abcdef:+1", "0123456789abcdef:-1", "0123456789abcdef:99999999999999999999999", "0123456789abcdef:1.5", "0123456789abcdef: 1", "XYZ:1", ":1", "0123456789abcdef:"} {
+	for _, v := range []string{"invalid", "-1", "5", "+1", "0123456789abcdef0123456789abcdef:+1", "0123456789abcdef0123456789abcdef:-1", "0123456789abcdef0123456789abcdef:99999999999999999999999", "0123456789abcdef0123456789abcdef:1.5", "0123456789abcdef0123456789abcdef: 1", "XYZ:1", ":1", "0123456789abcdef:1", "0123456789abcdef0123456789abcdef:"} {
 		if _, err := parseCursor(v); err == nil {
 			t.Fatalf("parseCursor(%q) should fail", v)
 		}
 	}
 	b := newTopicBroker()
-	future := topicCursor{gen: "0123456789abcdef", id: 5, present: true}
+	future := topicCursor{gen: "0123456789abcdef0123456789abcdef", id: 5, present: true}
 	if _, _, err := b.subscribe("t1", future); err == nil {
 		t.Fatal("future cursor subscribe should fail")
 	}
@@ -201,7 +201,6 @@ func TestTopicStateGC(t *testing.T) {
 	}
 }
 
-
 // generation 防 ID 重用: topic 回收重建后旧游标必须被拒, 即使新 nextID 已超过旧 id。
 func TestTopicGenerationPreventsCursorReuse(t *testing.T) {
 	b := newTopicBroker()
@@ -210,13 +209,19 @@ func TestTopicGenerationPreventsCursorReuse(t *testing.T) {
 	m1, _, _ := b.publish("t", json.RawMessage(`{}`))
 	old := topicCursor{gen: m1.Gen, id: m1.ID, present: true}
 	now = now.Add(topicIdleGC + time.Second)
-	b.mu.Lock(); b.gcLocked(); b.mu.Unlock()
-	if len(b.topics) != 0 { t.Fatal("topic should be GC'd") }
+	b.mu.Lock()
+	b.gcLocked()
+	b.mu.Unlock()
+	if len(b.topics) != 0 {
+		t.Fatal("topic should be GC'd")
+	}
 	for i := 0; i < 3; i++ { // 新生命周期 nextID=3 > old.id=1, 纯数字游标会误续传
 		now = now.Add(100 * time.Millisecond)
 		b.publish("t", json.RawMessage(`{}`))
 	}
-	if b.topics["t"].gen == m1.Gen { t.Fatal("generation must change on recreate") }
+	if b.topics["t"].gen == m1.Gen {
+		t.Fatal("generation must change on recreate")
+	}
 	if _, _, err := b.subscribe("t", old); err != errTopicBadCursor {
 		t.Fatalf("stale generation subscribe: %v", err)
 	}
@@ -237,7 +242,9 @@ func TestTopicExpiredCursor(t *testing.T) {
 	_ = cur
 	stale := topicCursor{gen: m1.Gen, id: 1, present: true}
 	// id=1 已收到, 下一条 id=2 在环内: 不过期
-	if _, _, err := b.poll("t", stale); err != nil { t.Fatalf("not expired: %v", err) }
+	if _, _, err := b.poll("t", stale); err != nil {
+		t.Fatalf("not expired: %v", err)
+	}
 	now = now.Add(topicRingTTL + time.Second)
 	b.publish("t", json.RawMessage(`{}`)) // prune 掉 id=2, stale 续传会漏 id=2
 	if _, _, err := b.poll("t", stale); err != errTopicCursorExpired {
@@ -245,5 +252,66 @@ func TestTopicExpiredCursor(t *testing.T) {
 	}
 	if _, _, err := b.subscribe("t", stale); err != errTopicCursorExpired {
 		t.Fatalf("want expired subscribe, got %v", err)
+	}
+}
+
+// gen:0 绕过回归 (双审 v2.5.2): id=0 一条没收到, ring 裁剪后必须 410。
+func TestTopicExpiredZeroCursor(t *testing.T) {
+	b := newTopicBroker()
+	now := time.Unix(4000000, 0)
+	b.now = func() time.Time { return now }
+	first, _, err := b.publish("zero", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Gen) != 32 {
+		t.Fatalf("generation must be 128-bit hex, got %q", first.Gen)
+	}
+	for i := 0; i < topicRingSize+1; i++ {
+		now = now.Add(100 * time.Millisecond)
+		if _, _, err := b.publish("zero", json.RawMessage(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	zero := topicCursor{gen: first.Gen, id: 0, present: true}
+	if _, _, err := b.poll("zero", zero); err != errTopicCursorExpired {
+		t.Fatalf("poll zero cursor: want expired, got %v", err)
+	}
+	if _, _, err := b.subscribe("zero", zero); err != errTopicCursorExpired {
+		t.Fatalf("subscribe zero cursor: want expired, got %v", err)
+	}
+}
+
+// ring 全被 TTL 清空但 nextID 已推进: 旧游标 410, 已追平游标正常。
+func TestTopicEmptyRingExpiredCursor(t *testing.T) {
+	b := newTopicBroker()
+	now := time.Unix(5000000, 0)
+	b.now = func() time.Time { return now }
+	first, _, err := b.publish("empty", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(topicRingTTL + time.Second)
+	b.mu.Lock()
+	b.pruneLocked(b.topics["empty"])
+	b.mu.Unlock()
+	if _, _, err := b.poll("empty", topicCursor{gen: first.Gen, id: 0, present: true}); err != errTopicCursorExpired {
+		t.Fatalf("want expired empty ring, got %v", err)
+	}
+	if _, _, err := b.poll("empty", topicCursor{gen: first.Gen, id: first.ID, present: true}); err != nil {
+		t.Fatalf("caught-up cursor must pass: %v", err)
+	}
+}
+
+func TestTopicIDExhaustion(t *testing.T) {
+	b := newTopicBroker()
+	if _, err := b.state("overflow"); err != nil {
+		t.Fatal(err)
+	}
+	b.mu.Lock()
+	b.topics["overflow"].nextID = ^uint64(0)
+	b.mu.Unlock()
+	if _, _, err := b.publish("overflow", json.RawMessage(`{}`)); err != errTopicIDExhausted {
+		t.Fatalf("want ID exhaustion, got %v", err)
 	}
 }
