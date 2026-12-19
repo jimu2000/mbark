@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.5.9 (2026-12-20)
+- Test: slot counter assertions isolated by test mutex + acquired/released balance check. Completes GPT v2.5.8 P0 (Gemini already passed).
+
 ## v2.5.8 (2026-12-20)
 - Test: atomic slot acquire/release counters prove 410 path really acquires and releases (5 each); race total tightened to !=rounds. Completes dual-review v2.5.7 reservations.
 

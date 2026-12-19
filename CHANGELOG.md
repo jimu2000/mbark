@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.5.9 (2026-12-20)
+- Test: 槽位计数断言加测试互斥隔离 + acquired/released 平衡校验。双审 v2.5.8 GPT P0 补齐 (Gemini 已正式通过)。
+
 ## v2.5.8 (2026-12-20)
 - Test: 槽位 acquire/release 原子计数证明 410 路径真实占槽归还 (各 5 次); 竞态总量收紧 !=rounds。双审 v2.5.7 保留项补齐。
 

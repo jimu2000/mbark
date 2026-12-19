@@ -495,7 +495,12 @@ func TestTopicStreamLeaseRaceBothOutcomes(t *testing.T) {
 }
 
 // 路由层集成: 真实 410 过期游标经真实 releaseSlot 归还全局槽位, 多次不泄漏。
+// topicRouteTestMu 隔离全局槽位计数断言, 防并发路由活动污染增量 (双审 v2.5.8 GPT)。
+var topicRouteTestMu sync.Mutex
+
 func TestTopicSubscribeFailureReleasesSlot(t *testing.T) {
+	topicRouteTestMu.Lock()
+	defer topicRouteTestMu.Unlock()
 	secret := strings.Repeat("s", 40)
 	t.Setenv("MBARK_TOPIC_SECRET", secret)
 	oldBroker := globalTopicBroker
@@ -541,5 +546,8 @@ func TestTopicSubscribeFailureReleasesSlot(t *testing.T) {
 	}
 	if d := atomic.LoadInt64(&topicSlotReleased) - rel0; d != 5 {
 		t.Fatalf("released delta=%d want 5", d)
+	}
+	if atomic.LoadInt64(&topicSlotAcquired) != atomic.LoadInt64(&topicSlotReleased) {
+		t.Fatal("acquired/released must balance after test")
 	}
 }
