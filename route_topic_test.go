@@ -419,3 +419,99 @@ func TestTopicStreamLeaseCleanupExactlyOnce(t *testing.T) {
 		}
 	}
 }
+
+// 确定性双路径 + 竞败分支: timeout 赢后 claimStart 输且 finish 不重复释放;
+// start 赢后 timeout 输 (双审 v2.5.5 共识)。
+func TestTopicStreamLeaseDeterministicPaths(t *testing.T) {
+	// timeout 先赢
+	var c1 int32
+	l1 := &topicStreamLease{cleanup: func() { atomic.AddInt32(&c1, 1) }}
+	if !l1.timeout() {
+		t.Fatal("timeout must win first")
+	}
+	if l1.claimStart() {
+		t.Fatal("late claimStart must lose")
+	}
+	l1.finish()
+	if c1 != 1 {
+		t.Fatalf("cleanup exactly once, got %d", c1)
+	}
+	// start 先赢
+	var c2 int32
+	l2 := &topicStreamLease{cleanup: func() { atomic.AddInt32(&c2, 1) }}
+	if !l2.claimStart() {
+		t.Fatal("start must win first")
+	}
+	if l2.timeout() {
+		t.Fatal("late timeout must lose")
+	}
+	l2.finish()
+	l2.finish()
+	if c2 != 1 {
+		t.Fatalf("cleanup exactly once, got %d", c2)
+	}
+	// nil cleanup 不 panic
+	(&topicStreamLease{}).finish()
+}
+
+// 起跑屏障并发 + 获胜计数: 两种竞争结果都须实际发生 (双审 v2.5.5 GPT)。
+func TestTopicStreamLeaseRaceBothOutcomes(t *testing.T) {
+	var startWins, timeoutWins int32
+	for i := 0; i < 500; i++ {
+		var cleanups int32
+		lease := &topicStreamLease{cleanup: func() { atomic.AddInt32(&cleanups, 1) }}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			if lease.timeout() {
+				atomic.AddInt32(&timeoutWins, 1)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			if lease.claimStart() {
+				atomic.AddInt32(&startWins, 1)
+				lease.finish()
+			}
+		}()
+		close(start)
+		wg.Wait()
+		if cleanups != 1 {
+			t.Fatalf("round %d cleanup=%d", i, cleanups)
+		}
+	}
+	if startWins == 0 || timeoutWins == 0 {
+		t.Fatalf("both outcomes must occur: start=%d timeout=%d", startWins, timeoutWins)
+	}
+	t.Logf("startWins=%d timeoutWins=%d", startWins, timeoutWins)
+}
+
+// 路由层集成: subscribe 失败 (410) 经真实 releaseSlot 归还全局槽位, 多次不泄漏。
+func TestTopicSubscribeFailureReleasesSlot(t *testing.T) {
+	secret := strings.Repeat("s", 40)
+	t.Setenv("MBARK_TOPIC_SECRET", secret)
+	globalTopicBroker = newTopicBroker()
+	app := fiber.New()
+	topicRoutes(app)
+	sub := topicToken(secret, "sub", "muse-2")
+	before := len(topicSSESlots)
+	for i := 0; i < 5; i++ {
+		req := httptest.NewRequest("GET", "/topic/muse-2/subscribe?since=0123456789abcdef0123456789abcdef:1", nil)
+		req.Header.Set("Authorization", "Bearer "+sub)
+		resp, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 400 && resp.StatusCode != 410 {
+			t.Fatalf("want 400/410, got %d", resp.StatusCode)
+		}
+	}
+	if len(topicSSESlots) != before {
+		t.Fatalf("slot leaked: before=%d after=%d", before, len(topicSSESlots))
+	}
+}

@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.5.6 (2026-12-20)
+- Test: lease deterministic both-path/loser assertions, barrier race both-outcome counts, route-level subscribe-failure slot release integration; nil guards for randRead/cleanup. Completes dual-review v2.5.5 rejection items.
+
 ## v2.5.5 (2026-12-20)
 - Security/Test: randRead as broker instance injection (no package global), partial/short-read fault injection; SSE lease unified exactly-once cleanup + watchdog/stream concurrency slot assertions; named streamState constants. Completes dual-review v2.5.4 rejection items.
 

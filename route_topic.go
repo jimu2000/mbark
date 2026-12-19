@@ -114,6 +114,9 @@ func (cur topicCursor) String() string {
 // newTopicGeneration 生成 128-bit 随机 generation; rand 失败直接报错拒绝建
 // topic (fail closed), 不降级时间戳 (可预测且长度不定, 双审 v2.5.2 共识)。
 func newTopicGeneration(randRead func([]byte) (int, error)) (string, error) {
+	if randRead == nil {
+		randRead = rand.Read
+	}
 	var buf [16]byte
 	if n, err := randRead(buf[:]); err != nil || n != len(buf) {
 		if err == nil {
@@ -161,7 +164,13 @@ func (l *topicStreamLease) timeout() bool {
 	return true
 }
 
-func (l *topicStreamLease) finish() { l.once.Do(l.cleanup) }
+func (l *topicStreamLease) finish() {
+	l.once.Do(func() {
+		if l.cleanup != nil {
+			l.cleanup()
+		}
+	})
+}
 
 func newTopicBroker() *topicBroker {
 	return &topicBroker{topics: make(map[string]*topicState), now: time.Now, randRead: rand.Read}

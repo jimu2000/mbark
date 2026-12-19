@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.5.6 (2026-12-20)
+- Test: lease 确定性双路径/竞败断言、起跑屏障双结果计数、路由层 subscribe 失败槽位归还集成测试; randRead/cleanup nil 防御。双审 v2.5.5 驳回项补齐。
+
 ## v2.5.5 (2026-12-20)
 - Security/Test: randRead 改 broker 实例注入 (去包级全局), 部分读/短读故障注入; SSE lease 统一 cleanup 恰好一次 + watchdog/stream 并发槽位断言测试; streamState 具名常量。双审 v2.5.4 驳回项补齐。
 
