@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.5.7 (2026-12-20)
+- Test: 路由层真实 410 夹具断言槽位 acquire→release 不泄漏 (broker Cleanup 还原); 竞态 1000 轮双结果各 ≥200 门槛; lease 重入断言。双审 v2.5.6 驳回项补齐。
+
 ## v2.5.6 (2026-12-20)
 - Test: lease 确定性双路径/竞败断言、起跑屏障双结果计数、路由层 subscribe 失败槽位归还集成测试; randRead/cleanup nil 防御。双审 v2.5.5 驳回项补齐。
 

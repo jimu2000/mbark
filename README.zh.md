@@ -1,4 +1,4 @@
-# mbark v2.5.6
+# mbark v2.5.7
 
 > Bark 加密推送 + topic pub-sub 长连唤醒（SSE），零轮询省 token。Fork of [Finb/bark-server](https://github.com/Finb/bark-server) (MIT, copyright preserved). Contact: rrn@muse.ai
 

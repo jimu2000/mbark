@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.5.7 (2026-12-20)
+- Test: route-level real 410 fixture asserting slot acquire-release without leak (broker restored via Cleanup); 1000-round race both outcomes >=200; lease reentry assertions. Completes dual-review v2.5.6 rejection items.
+
 ## v2.5.6 (2026-12-20)
 - Test: lease deterministic both-path/loser assertions, barrier race both-outcome counts, route-level subscribe-failure slot release integration; nil guards for randRead/cleanup. Completes dual-review v2.5.5 rejection items.
 

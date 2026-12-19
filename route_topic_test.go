@@ -433,6 +433,9 @@ func TestTopicStreamLeaseDeterministicPaths(t *testing.T) {
 		t.Fatal("late claimStart must lose")
 	}
 	l1.finish()
+	if l1.timeout() || l1.claimStart() {
+		t.Fatal("settled lease must reject reentry")
+	}
 	if c1 != 1 {
 		t.Fatalf("cleanup exactly once, got %d", c1)
 	}
@@ -457,7 +460,8 @@ func TestTopicStreamLeaseDeterministicPaths(t *testing.T) {
 // 起跑屏障并发 + 获胜计数: 两种竞争结果都须实际发生 (双审 v2.5.5 GPT)。
 func TestTopicStreamLeaseRaceBothOutcomes(t *testing.T) {
 	var startWins, timeoutWins int32
-	for i := 0; i < 500; i++ {
+	const rounds = 1000
+	for i := 0; i < rounds; i++ {
 		var cleanups int32
 		lease := &topicStreamLease{cleanup: func() { atomic.AddInt32(&cleanups, 1) }}
 		start := make(chan struct{})
@@ -484,34 +488,49 @@ func TestTopicStreamLeaseRaceBothOutcomes(t *testing.T) {
 			t.Fatalf("round %d cleanup=%d", i, cleanups)
 		}
 	}
-	if startWins == 0 || timeoutWins == 0 {
-		t.Fatalf("both outcomes must occur: start=%d timeout=%d", startWins, timeoutWins)
+	if startWins < 200 || timeoutWins < 200 || startWins+timeoutWins > rounds {
+		t.Fatalf("both outcomes must occur substantially: start=%d timeout=%d rounds=%d", startWins, timeoutWins, rounds)
 	}
 	t.Logf("startWins=%d timeoutWins=%d", startWins, timeoutWins)
 }
 
-// 路由层集成: subscribe 失败 (410) 经真实 releaseSlot 归还全局槽位, 多次不泄漏。
+// 路由层集成: 真实 410 过期游标经真实 releaseSlot 归还全局槽位, 多次不泄漏。
 func TestTopicSubscribeFailureReleasesSlot(t *testing.T) {
 	secret := strings.Repeat("s", 40)
 	t.Setenv("MBARK_TOPIC_SECRET", secret)
+	oldBroker := globalTopicBroker
 	globalTopicBroker = newTopicBroker()
+	t.Cleanup(func() { globalTopicBroker = oldBroker })
+	now := time.Unix(6000000, 0)
+	globalTopicBroker.now = func() time.Time { return now }
+	first, _, err := globalTopicBroker.publish("muse-2", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(topicRingTTL + time.Second)
+	if _, _, err := globalTopicBroker.publish("muse-2", json.RawMessage(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	// gen:0 已过期 (id=1 被 prune), subscribe 必 410 且先占槽位后归还
 	app := fiber.New()
 	topicRoutes(app)
 	sub := topicToken(secret, "sub", "muse-2")
-	before := len(topicSSESlots)
+	if len(topicSSESlots) != 0 {
+		t.Fatalf("precondition: slots must start empty, got %d", len(topicSSESlots))
+	}
 	for i := 0; i < 5; i++ {
-		req := httptest.NewRequest("GET", "/topic/muse-2/subscribe?since=0123456789abcdef0123456789abcdef:1", nil)
+		req := httptest.NewRequest("GET", "/topic/muse-2/subscribe?since="+first.Gen+":0", nil)
 		req.Header.Set("Authorization", "Bearer "+sub)
 		resp, err := app.Test(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
-		if resp.StatusCode != 400 && resp.StatusCode != 410 {
-			t.Fatalf("want 400/410, got %d", resp.StatusCode)
+		if resp.StatusCode != fiber.StatusGone {
+			t.Fatalf("want 410 expired cursor, got %d", resp.StatusCode)
 		}
-	}
-	if len(topicSSESlots) != before {
-		t.Fatalf("slot leaked: before=%d after=%d", before, len(topicSSESlots))
+		if len(topicSSESlots) != 0 {
+			t.Fatalf("slot leaked after 410: %d", len(topicSSESlots))
+		}
 	}
 }
