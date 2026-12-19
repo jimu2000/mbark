@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.5.8 (2026-12-20)
+- Test: 槽位 acquire/release 原子计数证明 410 路径真实占槽归还 (各 5 次); 竞态总量收紧 !=rounds。双审 v2.5.7 保留项补齐。
+
 ## v2.5.7 (2026-12-20)
 - Test: 路由层真实 410 夹具断言槽位 acquire→release 不泄漏 (broker Cleanup 还原); 竞态 1000 轮双结果各 ≥200 门槛; lease 重入断言。双审 v2.5.6 驳回项补齐。
 

@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.5.8 (2026-12-20)
+- Test: atomic slot acquire/release counters prove 410 path really acquires and releases (5 each); race total tightened to !=rounds. Completes dual-review v2.5.7 reservations.
+
 ## v2.5.7 (2026-12-20)
 - Test: route-level real 410 fixture asserting slot acquire-release without leak (broker restored via Cleanup); 1000-round race both outcomes >=200; lease reentry assertions. Completes dual-review v2.5.6 rejection items.
 
