@@ -71,10 +71,8 @@ var (
 	errTopicIDExhausted      = errors.New("topic message ID exhausted")
 )
 
-var topicSSESlots = make(chan struct{}, topicMaxGlobalSubs)
-
-// 槽位 acquire/release 原子计数, 供测试证明 acquire→release 真实发生 (双审 v2.5.7)。
-var topicSlotAcquired, topicSlotReleased int64
+// 槽位与 acquire/release 计数归 broker 实例所有 (双审 v2.5.9 共识):
+// 测试构造独立 broker 断言自己的计数, 不受全局并发活动污染。
 
 type topicMsg struct {
 	ID   uint64          `json:"id"`
@@ -98,6 +96,9 @@ type topicBroker struct {
 	topics   map[string]*topicState
 	now      func() time.Time          // 测试可注入
 	randRead func([]byte) (int, error) // 实例注入, 故障测试只改本 broker (双审 v2.5.4 GPT)
+	slots    chan struct{}             // SSE 全局槽位 (实例级)
+	acquired int64                     // 原子计数
+	released int64                     // 原子计数
 }
 
 // topicCursor 游标 = generation:id; present=false 表示无游标(新订阅)。
@@ -176,7 +177,7 @@ func (l *topicStreamLease) finish() {
 }
 
 func newTopicBroker() *topicBroker {
-	return &topicBroker{topics: make(map[string]*topicState), now: time.Now, randRead: rand.Read}
+	return &topicBroker{topics: make(map[string]*topicState), now: time.Now, randRead: rand.Read, slots: make(chan struct{}, topicMaxGlobalSubs)}
 }
 
 var globalTopicBroker = newTopicBroker()
@@ -515,9 +516,10 @@ func topicRoutes(router fiber.Router) {
 			}
 			return topicFail(c, fiber.StatusBadRequest, "invalid since")
 		}
+		broker := globalTopicBroker // 捕获实例, cleanup 不受全局替换影响
 		select {
-		case topicSSESlots <- struct{}{}:
-			atomic.AddInt64(&topicSlotAcquired, 1)
+		case broker.slots <- struct{}{}:
+			atomic.AddInt64(&broker.acquired, 1)
 		default:
 			return topicFail(c, fiber.StatusTooManyRequests, "global subscriber limit reached")
 		}
@@ -525,8 +527,10 @@ func topicRoutes(router fiber.Router) {
 		// (Gemini 补丁的 bool 非原子), 看门狗在回调迟迟未启动时回收槽位+订阅,
 		// 防全局槽位永久泄漏打满 512 后全站 429。
 		var slotOnce sync.Once
-		releaseSlot := func() { slotOnce.Do(func() { <-topicSSESlots; atomic.AddInt64(&topicSlotReleased, 1) }) }
-		ch, replay, err := globalTopicBroker.subscribe(topic, since)
+		releaseSlot := func() {
+			slotOnce.Do(func() { <-broker.slots; atomic.AddInt64(&broker.released, 1) })
+		}
+		ch, replay, err := broker.subscribe(topic, since)
 		if err != nil {
 			// 失败必须在此 return, 不得带 nil ch 继续挂 watchdog/流回调
 			// (双审 v2.5.2 Gemini; 旧结构各分支虽都 return 但脆弱易漏)。
@@ -547,7 +551,7 @@ func topicRoutes(router fiber.Router) {
 		c.Set("Connection", "keep-alive")
 		c.Set("X-Accel-Buffering", "no")
 		lease := &topicStreamLease{cleanup: func() {
-			globalTopicBroker.unsubscribe(topic, ch)
+			broker.unsubscribe(topic, ch)
 			releaseSlot()
 		}}
 		watchdog := time.AfterFunc(30*time.Second, func() { lease.timeout() })
