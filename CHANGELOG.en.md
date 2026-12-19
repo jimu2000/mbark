@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.5.4 (2026-12-20)
+- Test: rand failure injection (generation fail-closed, no state left) and SSE watchdog/stream CAS race regression tests; streamState extracted as testable type. Completes GPT v2.5.3 conditional-pass items.
+
 ## v2.5.3 (2026-12-20)
 - Security: 128-bit random generation, fail closed on rand error (no timestamp fallback); gen:0 cursor subject to expiry check, stale cursor after ring purge returns 410; SSE watchdog CAS tri-state prevents early slot release breaking global cap; subscribe failure returns in one block; ID exhaustion refused instead of wraparound.
 

@@ -6,10 +6,13 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -313,5 +316,48 @@ func TestTopicIDExhaustion(t *testing.T) {
 	b.mu.Unlock()
 	if _, _, err := b.publish("overflow", json.RawMessage(`{}`)); err != errTopicIDExhausted {
 		t.Fatalf("want ID exhaustion, got %v", err)
+	}
+}
+
+// rand 故障注入: generation 生成失败须拒绝建 topic 且不留状态 (GPT v2.5.3 复审)。
+func TestTopicGenerationFailsClosed(t *testing.T) {
+	orig := topicRandRead
+	topicRandRead = func([]byte) (int, error) { return 0, errors.New("rand unavailable") }
+	defer func() { topicRandRead = orig }()
+	b := newTopicBroker()
+	if _, _, err := b.publish("t", json.RawMessage(`{}`)); err == nil {
+		t.Fatal("publish must fail when rand fails")
+	}
+	if len(b.topics) != 0 {
+		t.Fatal("failed generation must not leave topic state")
+	}
+}
+
+// watchdog 与流回调 CAS 竞争: 每轮恰好一方取得启动权 (GPT v2.5.3 复审)。
+func TestTopicStreamStateCASRace(t *testing.T) {
+	for i := 0; i < 1000; i++ {
+		var st topicStreamState
+		var wins int32
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if st.claimStart() {
+				atomic.AddInt32(&wins, 1)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if st.claimTimeout() {
+				atomic.AddInt32(&wins, 1)
+			}
+		}()
+		wg.Wait()
+		if wins != 1 {
+			t.Fatalf("round %d: exactly one CAS must win, got %d", i, wins)
+		}
+		if st.claimStart() || st.claimTimeout() {
+			t.Fatalf("round %d: settled state must reject both claims", i)
+		}
 	}
 }
