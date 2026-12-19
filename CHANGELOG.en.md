@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.5.10 (2026-12-20)
+- Security/Test: slots and acquire/release counters owned by broker instance, handler captures instance; test asserts independent broker delta balance. Completes dual-review v2.5.9 consensus.
+
 ## v2.5.9 (2026-12-20)
 - Test: slot counter assertions isolated by test mutex + acquired/released balance check. Completes GPT v2.5.8 P0 (Gemini already passed).
 

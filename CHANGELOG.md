@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.5.10 (2026-12-20)
+- Security/Test: 槽位与 acquire/release 计数归 broker 实例, handler 捕获实例; 测试断言独立 broker 增量平衡。双审 v2.5.9 共识补齐。
+
 ## v2.5.9 (2026-12-20)
 - Test: 槽位计数断言加测试互斥隔离 + acquired/released 平衡校验。双审 v2.5.8 GPT P0 补齐 (Gemini 已正式通过)。
 
