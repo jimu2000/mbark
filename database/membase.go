@@ -46,6 +46,19 @@ func (d *MemBase) SaveDeviceTokenByKey(key, token, deviceType string) (string, e
 	return key, nil
 }
 
+func (d *MemBase) RegisterDeviceToken(key, token, deviceType string, allowOverwrite bool) (string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if key != "" && key != cacheKey {
+		return "", fmt.Errorf("key not found")
+	}
+	if cacheDeviceRecord.Token != "" && cacheDeviceRecord.Token != token && !allowOverwrite {
+		return "", ErrKeyConflict
+	}
+	cacheDeviceRecord = &DeviceRecord{Token: token, Type: normalizeDeviceType(deviceType), UpdatedAt: time.Now().Unix()}
+	return cacheKey, nil
+}
+
 func (d *MemBase) DeleteDeviceByKey(key string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()

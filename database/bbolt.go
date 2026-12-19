@@ -100,6 +100,34 @@ func (d *BboltDB) SaveDeviceTokenByKey(key, deviceToken, deviceType string) (str
 	return key, nil
 }
 
+// RegisterDeviceToken atomically checks for key hijack and saves in one
+// write transaction, closing the TOCTOU window of check-then-save.
+func (d *BboltDB) RegisterDeviceToken(key, deviceToken, deviceType string, allowOverwrite bool) (string, error) {
+	record := DeviceRecord{Token: deviceToken, Type: normalizeDeviceType(deviceType), UpdatedAt: time.Now().Unix()}
+	data, err := json.Marshal(record)
+	if err != nil {
+		return "", err
+	}
+	err = db.Update(func(tx *bbolt.Tx) error {
+		bucket := tx.Bucket([]byte(bucketName))
+		if key == "" {
+			key = shortuuid.New()
+		} else if bs := bucket.Get([]byte(key)); bs != nil {
+			if existing := parseDeviceRecord(string(bs)); existing.Token != "" && existing.Token != deviceToken && !allowOverwrite {
+				return ErrKeyConflict
+			}
+		} else {
+			// Unknown key: mint a fresh one instead of honoring caller-chosen keys.
+			key = shortuuid.New()
+		}
+		return bucket.Put([]byte(key), data)
+	})
+	if err != nil {
+		return "", err
+	}
+	return key, nil
+}
+
 // DeleteDeviceByKey delete device of specified key
 func (d *BboltDB) DeleteDeviceByKey(key string) error {
 	err := db.Update(func(tx *bbolt.Tx) error {

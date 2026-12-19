@@ -1,6 +1,12 @@
 package database
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+)
+
+// ErrKeyConflict: key already registered with a different token.
+var ErrKeyConflict = errors.New("device key already registered")
 
 // Supported device types
 const (
@@ -36,9 +42,10 @@ func parseDeviceRecord(raw string) *DeviceRecord {
 
 // Database defines all of the db operation
 type Database interface {
-	CountAll() (int, error)                                             //Get db records count
-	DeviceTokenByKey(key string) (*DeviceRecord, error)                 //Get specified device's token
-	SaveDeviceTokenByKey(key, token, deviceType string) (string, error) //Create or update specified devices's token
-	DeleteDeviceByKey(key string) error                                 //Delete specified device
-	Close() error                                                       //Close the database
+	CountAll() (int, error)                                                                 //Get db records count
+	DeviceTokenByKey(key string) (*DeviceRecord, error)                                     //Get specified device's token
+	SaveDeviceTokenByKey(key, token, deviceType string) (string, error)                     //Create or update specified devices's token
+	RegisterDeviceToken(key, token, deviceType string, allowOverwrite bool) (string, error) //Atomic check-and-save; ErrKeyConflict on hijack attempt
+	DeleteDeviceByKey(key string) error                                                     //Delete specified device
+	Close() error                                                                           //Close the database
 }

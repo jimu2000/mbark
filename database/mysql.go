@@ -156,6 +156,41 @@ func (d *MySQL) SaveDeviceTokenByKey(key, token, deviceType string) (string, err
 	return key, nil
 }
 
+// RegisterDeviceToken checks and saves inside one transaction with
+// SELECT ... FOR UPDATE, so concurrent registrations cannot race.
+func (d *MySQL) RegisterDeviceToken(key, token, deviceType string, allowOverwrite bool) (string, error) {
+	deviceType = normalizeDeviceType(deviceType)
+	now := time.Now().Unix()
+	tx, err := mysqlDB.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	if key != "" {
+		var existing string
+		err := tx.QueryRow("SELECT `token` FROM `devices` WHERE `key`=? FOR UPDATE", key).Scan(&existing)
+		if err == nil {
+			if existing != "" && existing != token && !allowOverwrite {
+				return "", ErrKeyConflict
+			}
+		} else if err == sql.ErrNoRows {
+			key = shortuuid.New()
+		} else {
+			return "", err
+		}
+	} else {
+		key = shortuuid.New()
+	}
+	if _, err := tx.Exec("INSERT INTO `devices` (`key`,`token`,`device_type`,`updated_at`) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE `token`=?, `device_type`=?, `updated_at`=?",
+		key, token, deviceType, now, token, deviceType, now); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return key, nil
+}
+
 func (d *MySQL) DeleteDeviceByKey(key string) error {
 	_, err := mysqlDB.Exec("DELETE FROM `devices` WHERE `key`=?", key)
 	return err

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"strings"
 
@@ -71,18 +72,13 @@ func doRegister(c *fiber.Ctx, compat bool) error {
 	}
 	deviceInfo.DeviceType = deviceType
 
-	// mbark: reject overwriting an existing key with a different token
-	// (key hijack). Same-token refresh stays allowed; operators may opt in
-	// to legacy overwrite with MBARK_ALLOW_KEY_OVERWRITE=1.
-	if deviceInfo.DeviceKey != "" && os.Getenv("MBARK_ALLOW_KEY_OVERWRITE") != "1" {
-		if existing, err := db.DeviceTokenByKey(deviceInfo.DeviceKey); err == nil && existing.Token != "" && existing.Token != deviceInfo.DeviceToken {
-			return c.Status(403).JSON(failed(403, "device key already registered"))
-		}
+	// mbark: atomic check-and-save rejects overwriting an existing key with
+	// a different token (key hijack, no TOCTOU window). Same-token refresh
+	// stays allowed; operators may opt in with MBARK_ALLOW_KEY_OVERWRITE=1.
+	newKey, err := db.RegisterDeviceToken(deviceInfo.DeviceKey, deviceInfo.DeviceToken, deviceInfo.DeviceType, os.Getenv("MBARK_ALLOW_KEY_OVERWRITE") == "1")
+	if errors.Is(err, database.ErrKeyConflict) {
+		return c.Status(403).JSON(failed(403, "device key already registered"))
 	}
-
-	// if deviceInfo.DeviceKey=="", newKey will be filled with a new uuid
-	// otherwise it equal to deviceInfo.DeviceKey
-	newKey, err := db.SaveDeviceTokenByKey(deviceInfo.DeviceKey, deviceInfo.DeviceToken, deviceInfo.DeviceType)
 	if err != nil {
 		logger.Errorf("device registration failed: %v", err)
 		return c.Status(500).JSON(failed(500, "device registration failed: %v", err))

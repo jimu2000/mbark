@@ -43,7 +43,7 @@ func TestBrokerPublishReplayPoll(t *testing.T) {
 	if err != nil || len(replay) != 2 || replay[0].ID != 2 || replay[1].ID != 3 {
 		t.Fatalf("replay since=1: %+v err=%v", replay, err)
 	}
-	msgs, next := b.poll("muse-2", 0)
+	msgs, next, _ := b.poll("muse-2", 0)
 	if len(msgs) != 3 || next != 3 {
 		t.Fatalf("poll: %d msgs next=%d", len(msgs), next)
 	}
@@ -151,5 +151,50 @@ func TestTopicHandlersFailClosedWithoutSecret(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != 503 {
 		t.Fatalf("want 503 fail closed, got %d", resp.StatusCode)
+	}
+}
+
+func TestTopicBadCursorRejected(t *testing.T) {
+	for _, v := range []string{"invalid", "-1", "99999999999999999999999", "1.5", " 1"} {
+		if _, err := parseCursor(v); err == nil {
+			t.Fatalf("parseCursor(%q) should fail", v)
+		}
+	}
+	b := newTopicBroker()
+	if _, _, err := b.subscribe("t1", 5); err == nil {
+		t.Fatal("future cursor subscribe should fail")
+	}
+	if _, _, err := b.poll("unknown", 5); err == nil {
+		t.Fatal("future cursor poll should fail")
+	}
+	if _, _, err := b.poll("unknown", 0); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.topics) != 0 {
+		t.Fatal("poll must not create topic state")
+	}
+}
+
+func TestTopicStateGC(t *testing.T) {
+	b := newTopicBroker()
+	now := time.Unix(1000000, 0)
+	b.now = func() time.Time { return now }
+	ch, _, err := b.subscribe("idle", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.unsubscribe("idle", ch)
+	if len(b.topics) != 0 {
+		t.Fatal("empty topic should be reclaimed on unsubscribe")
+	}
+	if _, _, err := b.publish("keep", json.RawMessage(`{"a":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(topicIdleGC + time.Second)
+	b.mu.Lock()
+	b.gcLocked()
+	b.mu.Unlock()
+	if len(b.topics) != 0 {
+		t.Fatal("idle topic should be GC'd")
 	}
 }
