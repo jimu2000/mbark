@@ -31,13 +31,11 @@ func init() {
 
 		// info func returns information about the server version
 		router.Get("/info", func(c *fiber.Ctx) error {
-			devices, _ := db.CountAll()
 			return c.JSON(map[string]interface{}{
 				"version": version,
 				"build":   buildDate,
 				"arch":    runtime.GOOS + "/" + runtime.GOARCH,
 				"commit":  commitID,
-				"devices": devices,
 			})
 		})
 	})

@@ -1,0 +1,4 @@
+.git
+dist
+*.p8
+*.pem

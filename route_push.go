@@ -14,7 +14,7 @@ import (
 )
 
 // Maximum number of batch pushes allowed, -1 means no limit
-var maxBatchPushCount = -1
+var maxBatchPushCount = 100
 
 func init() {
 	// V2 API
@@ -140,6 +140,7 @@ func routeDoPushV2(c *fiber.Ctx) error {
 			return c.Status(400).JSON(failed(400, "batch push count exceeds the maximum limit: %d", maxBatchPushCount))
 		}
 
+		sem := make(chan struct{}, 32)
 		var wg sync.WaitGroup
 		result := make([]map[string]interface{}, count)
 		var mu sync.Mutex
@@ -155,6 +156,9 @@ func routeDoPushV2(c *fiber.Ctx) error {
 			wg.Add(1)
 			go func(i int, newParams map[string]interface{}) {
 				defer wg.Done()
+				defer func() { _ = recover() }()
+				sem <- struct{}{}
+				defer func() { <-sem }()
 
 				// Push
 				code, err := push(newParams)

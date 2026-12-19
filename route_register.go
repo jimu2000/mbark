@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"strings"
 
 	"github.com/finb/bark-server/v2/database"
@@ -70,6 +71,15 @@ func doRegister(c *fiber.Ctx, compat bool) error {
 	}
 	deviceInfo.DeviceType = deviceType
 
+	// mbark: reject overwriting an existing key with a different token
+	// (key hijack). Same-token refresh stays allowed; operators may opt in
+	// to legacy overwrite with MBARK_ALLOW_KEY_OVERWRITE=1.
+	if deviceInfo.DeviceKey != "" && os.Getenv("MBARK_ALLOW_KEY_OVERWRITE") != "1" {
+		if existing, err := db.DeviceTokenByKey(deviceInfo.DeviceKey); err == nil && existing.Token != "" && existing.Token != deviceInfo.DeviceToken {
+			return c.Status(403).JSON(failed(403, "device key already registered"))
+		}
+	}
+
 	// if deviceInfo.DeviceKey=="", newKey will be filled with a new uuid
 	// otherwise it equal to deviceInfo.DeviceKey
 	newKey, err := db.SaveDeviceTokenByKey(deviceInfo.DeviceKey, deviceInfo.DeviceToken, deviceInfo.DeviceType)
@@ -97,7 +107,7 @@ func doRegisterCheck(c *fiber.Ctx) error {
 
 	_, err := db.DeviceTokenByKey(deviceKey)
 	if err != nil {
-		return c.Status(400).JSON(failed(400, "%s", err.Error()))
+		return c.Status(404).JSON(failed(404, "not found"))
 	}
 	return c.Status(200).JSON(success())
 }

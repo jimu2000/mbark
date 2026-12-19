@@ -15,3 +15,7 @@ bark-server
 dist
 .idea/
 .vscode/
+
+# mbark: never commit APNs keys
+*.p8
+*.pem

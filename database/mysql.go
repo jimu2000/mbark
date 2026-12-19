@@ -41,7 +41,7 @@ const (
 func NewMySQL(dsn string) Database {
 	db, err := sql.Open("mysql", dsn)
 	if err != nil {
-		logger.Fatalf("failed to open database connection (%s): %v", dsn, err)
+		logger.Fatalf("failed to open database connection: %v", err)
 	}
 
 	_, err = db.Exec(dbSchema)

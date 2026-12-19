@@ -22,11 +22,12 @@ const (
 var app *fiber.App
 
 func TestMain(m *testing.M) {
-	if deviceToken == "" {
-		panic("deviceToken is not set")
-	}
 	db = database.NewMemBase()
-	db.SaveDeviceTokenByKey(key, deviceToken, database.DeviceTypeIOS)
+	token := deviceToken
+	if token == "" {
+		token = "dummy-token-for-offline-tests"
+	}
+	db.SaveDeviceTokenByKey(key, token, database.DeviceTypeIOS)
 	app = NewServer()
 	m.Run()
 }

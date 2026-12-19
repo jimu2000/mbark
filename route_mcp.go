@@ -90,6 +90,9 @@ func notifyHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallT
 	}
 	if val := ctx.Value(deviceKeyCtxKey); val != nil {
 		if tmpDeviceKey, ok := val.(string); ok {
+			if deviceKey != "" && deviceKey != tmpDeviceKey {
+				return mcp.NewToolResultError("device_key mismatch"), nil
+			}
 			deviceKey = tmpDeviceKey
 		}
 	}
