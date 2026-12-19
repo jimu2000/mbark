@@ -73,6 +73,9 @@ var (
 
 var topicSSESlots = make(chan struct{}, topicMaxGlobalSubs)
 
+// 槽位 acquire/release 原子计数, 供测试证明 acquire→release 真实发生 (双审 v2.5.7)。
+var topicSlotAcquired, topicSlotReleased int64
+
 type topicMsg struct {
 	ID   uint64          `json:"id"`
 	Gen  string          `json:"generation"`
@@ -514,6 +517,7 @@ func topicRoutes(router fiber.Router) {
 		}
 		select {
 		case topicSSESlots <- struct{}{}:
+			atomic.AddInt64(&topicSlotAcquired, 1)
 		default:
 			return topicFail(c, fiber.StatusTooManyRequests, "global subscriber limit reached")
 		}
@@ -521,7 +525,7 @@ func topicRoutes(router fiber.Router) {
 		// (Gemini 补丁的 bool 非原子), 看门狗在回调迟迟未启动时回收槽位+订阅,
 		// 防全局槽位永久泄漏打满 512 后全站 429。
 		var slotOnce sync.Once
-		releaseSlot := func() { slotOnce.Do(func() { <-topicSSESlots }) }
+		releaseSlot := func() { slotOnce.Do(func() { <-topicSSESlots; atomic.AddInt64(&topicSlotReleased, 1) }) }
 		ch, replay, err := globalTopicBroker.subscribe(topic, since)
 		if err != nil {
 			// 失败必须在此 return, 不得带 nil ch 继续挂 watchdog/流回调

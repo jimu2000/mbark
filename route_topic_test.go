@@ -488,7 +488,7 @@ func TestTopicStreamLeaseRaceBothOutcomes(t *testing.T) {
 			t.Fatalf("round %d cleanup=%d", i, cleanups)
 		}
 	}
-	if startWins < 200 || timeoutWins < 200 || startWins+timeoutWins > rounds {
+	if startWins < 200 || timeoutWins < 200 || startWins+timeoutWins != rounds {
 		t.Fatalf("both outcomes must occur substantially: start=%d timeout=%d rounds=%d", startWins, timeoutWins, rounds)
 	}
 	t.Logf("startWins=%d timeoutWins=%d", startWins, timeoutWins)
@@ -518,6 +518,8 @@ func TestTopicSubscribeFailureReleasesSlot(t *testing.T) {
 	if len(topicSSESlots) != 0 {
 		t.Fatalf("precondition: slots must start empty, got %d", len(topicSSESlots))
 	}
+	acq0 := atomic.LoadInt64(&topicSlotAcquired)
+	rel0 := atomic.LoadInt64(&topicSlotReleased)
 	for i := 0; i < 5; i++ {
 		req := httptest.NewRequest("GET", "/topic/muse-2/subscribe?since="+first.Gen+":0", nil)
 		req.Header.Set("Authorization", "Bearer "+sub)
@@ -532,5 +534,12 @@ func TestTopicSubscribeFailureReleasesSlot(t *testing.T) {
 		if len(topicSSESlots) != 0 {
 			t.Fatalf("slot leaked after 410: %d", len(topicSSESlots))
 		}
+	}
+	// 证明 acquire→release 真实发生且各 5 次, 不是根本没占槽位
+	if d := atomic.LoadInt64(&topicSlotAcquired) - acq0; d != 5 {
+		t.Fatalf("acquired delta=%d want 5", d)
+	}
+	if d := atomic.LoadInt64(&topicSlotReleased) - rel0; d != 5 {
+		t.Fatalf("released delta=%d want 5", d)
 	}
 }
