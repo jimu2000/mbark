@@ -112,12 +112,28 @@ func (cur topicCursor) String() string {
 
 // newTopicGeneration 生成 128-bit 随机 generation; rand 失败直接报错拒绝建
 // topic (fail closed), 不降级时间戳 (可预测且长度不定, 双审 v2.5.2 共识)。
+// topicRandRead 可注入, 供故障注入测试 (不得并行改)。
+var topicRandRead = rand.Read
+
 func newTopicGeneration() (string, error) {
 	var buf [16]byte
-	if _, err := rand.Read(buf[:]); err != nil {
+	if _, err := topicRandRead(buf[:]); err != nil {
 		return "", fmt.Errorf("generate topic generation: %w", err)
 	}
 	return hex.EncodeToString(buf[:]), nil
+}
+
+// topicStreamState CAS 三态: 0=PENDING 1=STARTED 2=TIMED_OUT。watchdog 与
+// 流回调竞争启动权, 只有一个 CAS 成功; Load/Store 非状态转换, 存在 watchdog
+// 已释放槽位而流仍启动的竞态, 可击穿全局上限 (双审 v2.5.2 共识)。
+type topicStreamState int32
+
+func (s *topicStreamState) claimStart() bool {
+	return atomic.CompareAndSwapInt32((*int32)(s), 0, 1)
+}
+
+func (s *topicStreamState) claimTimeout() bool {
+	return atomic.CompareAndSwapInt32((*int32)(s), 0, 2)
 }
 
 func newTopicBroker() *topicBroker {
@@ -490,18 +506,15 @@ func topicRoutes(router fiber.Router) {
 		c.Set("Cache-Control", "no-cache")
 		c.Set("Connection", "keep-alive")
 		c.Set("X-Accel-Buffering", "no")
-		// CAS 三态: 0=PENDING 1=STARTED 2=TIMED_OUT。watchdog 与流回调竞争
-		// 启动权, 只有一个 CAS 成功; Load/Store 非状态转换, 存在 watchdog 已
-		// 释放槽位而流仍启动的竞态, 可击穿全局上限 (双审 v2.5.2 共识)。
-		var streamState int32
+		var streamState topicStreamState
 		watchdog := time.AfterFunc(30*time.Second, func() {
-			if atomic.CompareAndSwapInt32(&streamState, 0, 2) {
+			if streamState.claimTimeout() {
 				globalTopicBroker.unsubscribe(topic, ch)
 				releaseSlot()
 			}
 		})
 		c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
-			if !atomic.CompareAndSwapInt32(&streamState, 0, 1) {
+			if !streamState.claimStart() {
 				return // watchdog 已回收, 不得再占用订阅/槽位
 			}
 			watchdog.Stop()

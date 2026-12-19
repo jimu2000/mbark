@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.5.4 (2026-12-20)
+- Test: rand 故障注入 (generation 失败关闭不留状态) 与 SSE watchdog/stream CAS 并发竞态回归测试; streamState 抽为可测类型。GPT v2.5.3 复审有条件通过项补齐。
+
 ## v2.5.3 (2026-12-20)
 - Security: generation 改 128-bit 随机且 rand 失败拒绝建 topic (不降级时间戳); gen:0 游标纳入过期检查、ring 清空后旧游标 410; SSE watchdog 改 CAS 三态防提前释放槽位击穿全局上限; subscribe 失败单块 return; ID 耗尽拒绝回绕。
 
