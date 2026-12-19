@@ -33,6 +33,13 @@ func (d *EnvBase) SaveDeviceTokenByKey(key, token, deviceType string) (string, e
 	return "nil", fmt.Errorf("device token is invalid")
 }
 
+func (d *EnvBase) RegisterDeviceToken(key, token, deviceType string, allowOverwrite bool) (string, error) {
+	if token == os.Getenv("BARK_DEVICE_TOKEN") {
+		return os.Getenv("BARK_KEY"), nil
+	}
+	return "", ErrKeyConflict
+}
+
 func (d *EnvBase) DeleteDeviceByKey(key string) error {
 	return fmt.Errorf("not supported")
 }

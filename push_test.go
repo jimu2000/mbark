@@ -297,13 +297,17 @@ func NewServer() *fiber.App {
 func Endpoint(t *testing.T, tc []APITestCase) {
 	for _, tt := range tc {
 		t.Run(tt.Name, func(t *testing.T) {
-			req, _ := http.NewRequest(tt.Method, tt.URL, bytes.NewBufferString(tt.Body))
+			url := tt.URL
+			if len(url) > 0 && url[0] == '/' {
+				url = "http://localhost" + url
+			}
+			req, _ := http.NewRequest(tt.Method, url, bytes.NewBufferString(tt.Body))
 			if tt.IsJson {
 				req.Header.Set("Content-Type", "application/json")
 			} else {
 				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			}
-			res, err := app.Test(req)
+			res, err := app.Test(req, 30000)
 			if err != nil {
 				t.Fatal(err)
 			}

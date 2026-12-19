@@ -52,6 +52,10 @@ const (
 	topicPublishPerSec  = 20 // 单 topic 发布限速
 	topicHeartbeat      = 15 * time.Second
 	topicSecretMinLen   = 32
+	topicMaxTopics      = 1024         // 全局 topic 数上限, 防状态无限增长
+	topicMaxGlobalSubs  = 512          // 全局 SSE 连接上限
+	topicMaxSSEDuration = time.Hour    // 单 SSE 连接最长寿命, 到期客户端带 Last-Event-ID 重连
+	topicIdleGC         = topicRingTTL // 空 topic 超过此闲置即回收
 )
 
 var topicNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -59,7 +63,11 @@ var topicNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 var (
 	errTopicRateLimited      = errors.New("topic publish rate limited")
 	errTopicTooManyListeners = errors.New("topic subscriber limit reached")
+	errTopicTooManyTopics    = errors.New("topic limit reached")
+	errTopicBadCursor        = errors.New("invalid cursor")
 )
+
+var topicSSESlots = make(chan struct{}, topicMaxGlobalSubs)
 
 type topicMsg struct {
 	ID   uint64          `json:"id"`
@@ -73,6 +81,7 @@ type topicState struct {
 	subs     map[chan topicMsg]struct{}
 	pubTimes []time.Time // 最近 1s 发布时刻, 限速用
 	dropped  uint64      // 慢消费者丢弃计数
+	lastSeen time.Time   // 最近活动, 空 topic 回收用
 }
 
 type topicBroker struct {
@@ -87,13 +96,29 @@ func newTopicBroker() *topicBroker {
 
 var globalTopicBroker = newTopicBroker()
 
-func (b *topicBroker) state(topic string) *topicState {
+// gcLocked 回收无订阅者且闲置超 TTL 的 topic 状态 (调用方持锁)。
+func (b *topicBroker) gcLocked() {
+	cutoff := b.now().Add(-topicIdleGC)
+	for name, st := range b.topics {
+		if len(st.subs) == 0 && st.lastSeen.Before(cutoff) {
+			delete(b.topics, name)
+		}
+	}
+}
+
+// state 取或建 topic 状态; 新建超全局上限返回 errTopicTooManyTopics。
+func (b *topicBroker) state(topic string) (*topicState, error) {
 	st, ok := b.topics[topic]
 	if !ok {
+		b.gcLocked()
+		if len(b.topics) >= topicMaxTopics {
+			return nil, errTopicTooManyTopics
+		}
 		st = &topicState{subs: make(map[chan topicMsg]struct{})}
 		b.topics[topic] = st
 	}
-	return st
+	st.lastSeen = b.now()
+	return st, nil
 }
 
 // pruneLocked 丢弃超 TTL 的环形缓冲消息 (调用方持锁)。
@@ -112,7 +137,10 @@ func (b *topicBroker) pruneLocked(st *topicState) {
 func (b *topicBroker) publish(topic string, payload json.RawMessage) (topicMsg, int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	st := b.state(topic)
+	st, err := b.state(topic)
+	if err != nil {
+		return topicMsg{}, 0, err
+	}
 	now := b.now()
 	// 滑动窗口限速: 只保留最近 1s。
 	keep := st.pubTimes[:0]
@@ -157,7 +185,13 @@ func (b *topicBroker) publish(topic string, payload json.RawMessage) (topicMsg, 
 func (b *topicBroker) subscribe(topic string, since uint64) (chan topicMsg, []topicMsg, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	st := b.state(topic)
+	if st, ok := b.topics[topic]; (!ok && since != 0) || (ok && since > st.nextID) {
+		return nil, nil, errTopicBadCursor
+	}
+	st, err := b.state(topic)
+	if err != nil {
+		return nil, nil, err
+	}
 	if len(st.subs) >= topicMaxSubscribers {
 		return nil, nil, errTopicTooManyListeners
 	}
@@ -178,14 +212,29 @@ func (b *topicBroker) unsubscribe(topic string, ch chan topicMsg) {
 	defer b.mu.Unlock()
 	if st, ok := b.topics[topic]; ok {
 		delete(st.subs, ch)
+		st.lastSeen = b.now()
+		b.pruneLocked(st)
+		if len(st.subs) == 0 && len(st.ring) == 0 {
+			delete(b.topics, topic)
+		}
 	}
 }
 
 // poll 返回 since 之后 TTL 内的消息与当前最大 id (无消息时回 since)。
-func (b *topicBroker) poll(topic string, since uint64) ([]topicMsg, uint64) {
+func (b *topicBroker) poll(topic string, since uint64) ([]topicMsg, uint64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	st := b.state(topic)
+	st, ok := b.topics[topic]
+	if !ok {
+		if since != 0 {
+			return nil, since, errTopicBadCursor
+		}
+		return []topicMsg{}, 0, nil
+	}
+	if since > st.nextID {
+		return nil, since, errTopicBadCursor
+	}
+	st.lastSeen = b.now()
 	b.pruneLocked(st)
 	next := since
 	var out []topicMsg
@@ -200,7 +249,7 @@ func (b *topicBroker) poll(topic string, since uint64) ([]topicMsg, uint64) {
 	if out == nil {
 		out = []topicMsg{}
 	}
-	return out, next
+	return out, next, nil
 }
 
 // topicToken 铸 pub/sub token; kind 为 "pub" 或 "sub"。
@@ -266,6 +315,14 @@ func writeSSEFrame(w *bufio.Writer, m topicMsg) error {
 	return w.Flush()
 }
 
+// parseCursor 严格解析游标: 空=0, 非数字/负数/溢出返回 error (不静默回退 0 全量重放)。
+func parseCursor(v string) (uint64, error) {
+	if v == "" {
+		return 0, nil
+	}
+	return strconv.ParseUint(v, 10, 64)
+}
+
 func topicRoutes(router fiber.Router) {
 	router.Post("/topic/:topic/publish", func(c *fiber.Ctx) error {
 		topic, ok := topicGuard(c, "pub")
@@ -285,6 +342,9 @@ func topicRoutes(router fiber.Router) {
 			return topicFail(c, fiber.StatusBadRequest, "body must be JSON")
 		}
 		msg, subs, err := globalTopicBroker.publish(topic, json.RawMessage(compact.Bytes()))
+		if errors.Is(err, errTopicTooManyTopics) {
+			return topicFail(c, fiber.StatusTooManyRequests, "topic limit reached")
+		}
 		if errors.Is(err, errTopicRateLimited) {
 			return topicFail(c, fiber.StatusTooManyRequests, "publish rate limited")
 		}
@@ -299,14 +359,27 @@ func topicRoutes(router fiber.Router) {
 		if !ok {
 			return nil
 		}
-		var since uint64
-		if v := c.Get("Last-Event-ID"); v != "" {
-			since, _ = strconv.ParseUint(v, 10, 64)
-		} else if v := c.Query("since"); v != "" {
-			since, _ = strconv.ParseUint(v, 10, 64)
+		cursor := c.Get("Last-Event-ID")
+		if cursor == "" {
+			cursor = c.Query("since")
+		}
+		since, err := parseCursor(cursor)
+		if err != nil {
+			return topicFail(c, fiber.StatusBadRequest, "invalid Last-Event-ID")
+		}
+		select {
+		case topicSSESlots <- struct{}{}:
+		default:
+			return topicFail(c, fiber.StatusTooManyRequests, "global subscriber limit reached")
 		}
 		ch, replay, err := globalTopicBroker.subscribe(topic, since)
-		if errors.Is(err, errTopicTooManyListeners) {
+		if err != nil {
+			<-topicSSESlots
+		}
+		if errors.Is(err, errTopicBadCursor) {
+			return topicFail(c, fiber.StatusBadRequest, "invalid Last-Event-ID")
+		}
+		if errors.Is(err, errTopicTooManyTopics) || errors.Is(err, errTopicTooManyListeners) {
 			return topicFail(c, fiber.StatusTooManyRequests, "subscriber limit reached")
 		}
 		if err != nil {
@@ -317,6 +390,7 @@ func topicRoutes(router fiber.Router) {
 		c.Set("Connection", "keep-alive")
 		c.Set("X-Accel-Buffering", "no")
 		c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
+			defer func() { <-topicSSESlots }()
 			defer globalTopicBroker.unsubscribe(topic, ch)
 			for _, m := range replay {
 				if err := writeSSEFrame(w, m); err != nil {
@@ -325,8 +399,12 @@ func topicRoutes(router fiber.Router) {
 			}
 			ticker := time.NewTicker(topicHeartbeat)
 			defer ticker.Stop()
+			deadline := time.NewTimer(topicMaxSSEDuration)
+			defer deadline.Stop()
 			for {
 				select {
+				case <-deadline.C:
+					return // 到期断开, 客户端带 Last-Event-ID 重连补发
 				case m := <-ch:
 					if err := writeSSEFrame(w, m); err != nil {
 						return
@@ -349,8 +427,17 @@ func topicRoutes(router fiber.Router) {
 		if !ok {
 			return nil
 		}
-		since, _ := strconv.ParseUint(c.Query("since"), 10, 64)
-		msgs, next := globalTopicBroker.poll(topic, since)
+		since, err := parseCursor(c.Query("since"))
+		if err != nil {
+			return topicFail(c, fiber.StatusBadRequest, "invalid since")
+		}
+		msgs, next, err := globalTopicBroker.poll(topic, since)
+		if errors.Is(err, errTopicBadCursor) {
+			return topicFail(c, fiber.StatusBadRequest, "invalid since")
+		}
+		if err != nil {
+			return topicFail(c, fiber.StatusInternalServerError, "poll failed")
+		}
 		return c.JSON(data(map[string]interface{}{"messages": msgs, "next_id": next}))
 	})
 }
