@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.5.11 (2026-12-20)
+- Security/Test: topicRoutesWithBroker 独立 broker 注入, 计数改 atomic.Int64, 全局不受污染对照断言。双审 v2.5.10 共识补齐。
+
 ## v2.5.10 (2026-12-20)
 - Security/Test: 槽位与 acquire/release 计数归 broker 实例, handler 捕获实例; 测试断言独立 broker 增量平衡。双审 v2.5.9 共识补齐。
 

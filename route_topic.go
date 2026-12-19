@@ -97,8 +97,8 @@ type topicBroker struct {
 	now      func() time.Time          // 测试可注入
 	randRead func([]byte) (int, error) // 实例注入, 故障测试只改本 broker (双审 v2.5.4 GPT)
 	slots    chan struct{}             // SSE 全局槽位 (实例级)
-	acquired int64                     // 原子计数
-	released int64                     // 原子计数
+	acquired atomic.Int64
+	released atomic.Int64
 }
 
 // topicCursor 游标 = generation:id; present=false 表示无游标(新订阅)。
@@ -465,7 +465,10 @@ func parseCursor(v string) (topicCursor, error) {
 	return topicCursor{gen: gen, id: n, present: true}, nil
 }
 
-func topicRoutes(router fiber.Router) {
+func topicRoutes(router fiber.Router) { topicRoutesWithBroker(router, globalTopicBroker) }
+
+// topicRoutesWithBroker 路由绑定指定 broker 实例 (生产用全局单例, 测试注入独立实例)。
+func topicRoutesWithBroker(router fiber.Router, broker *topicBroker) {
 	router.Post("/topic/:topic/publish", func(c *fiber.Ctx) error {
 		topic, ok := topicGuard(c, "pub")
 		if !ok {
@@ -483,7 +486,7 @@ func topicRoutes(router fiber.Router) {
 		if err := json.Compact(&compact, body); err != nil {
 			return topicFail(c, fiber.StatusBadRequest, "body must be JSON")
 		}
-		msg, subs, err := globalTopicBroker.publish(topic, json.RawMessage(compact.Bytes()))
+		msg, subs, err := broker.publish(topic, json.RawMessage(compact.Bytes()))
 		if errors.Is(err, errTopicTooManyTopics) {
 			return topicFail(c, fiber.StatusTooManyRequests, "topic limit reached")
 		}
@@ -516,10 +519,9 @@ func topicRoutes(router fiber.Router) {
 			}
 			return topicFail(c, fiber.StatusBadRequest, "invalid since")
 		}
-		broker := globalTopicBroker // 捕获实例, cleanup 不受全局替换影响
 		select {
 		case broker.slots <- struct{}{}:
-			atomic.AddInt64(&broker.acquired, 1)
+			broker.acquired.Add(1)
 		default:
 			return topicFail(c, fiber.StatusTooManyRequests, "global subscriber limit reached")
 		}
@@ -528,7 +530,7 @@ func topicRoutes(router fiber.Router) {
 		// 防全局槽位永久泄漏打满 512 后全站 429。
 		var slotOnce sync.Once
 		releaseSlot := func() {
-			slotOnce.Do(func() { <-broker.slots; atomic.AddInt64(&broker.released, 1) })
+			slotOnce.Do(func() { <-broker.slots; broker.released.Add(1) })
 		}
 		ch, replay, err := broker.subscribe(topic, since)
 		if err != nil {
@@ -600,7 +602,7 @@ func topicRoutes(router fiber.Router) {
 		if err != nil {
 			return topicFail(c, fiber.StatusBadRequest, "invalid since")
 		}
-		msgs, next, err := globalTopicBroker.poll(topic, since)
+		msgs, next, err := broker.poll(topic, since)
 		if errors.Is(err, errTopicCursorExpired) {
 			return topicFail(c, fiber.StatusGone, "cursor expired, resync without since")
 		}
