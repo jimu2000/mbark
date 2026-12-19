@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.5.3 (2026-12-20)
+- Security: 128-bit random generation, fail closed on rand error (no timestamp fallback); gen:0 cursor subject to expiry check, stale cursor after ring purge returns 410; SSE watchdog CAS tri-state prevents early slot release breaking global cap; subscribe failure returns in one block; ID exhaustion refused instead of wraparound.
+
 ## v2.5.2 (2026-12-19)
 - Security: topic generation cursor (generation:id) prevents ID-reuse across GC/recreate; expired cursor returns 410 instead of silent message loss; SSE slot release via sync.Once + watchdog against slot leak; gcLocked prunes expired ring.
 

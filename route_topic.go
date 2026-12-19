@@ -68,6 +68,7 @@ var (
 	errTopicTooManyTopics    = errors.New("topic limit reached")
 	errTopicBadCursor        = errors.New("invalid cursor")
 	errTopicCursorExpired    = errors.New("cursor expired")
+	errTopicIDExhausted      = errors.New("topic message ID exhausted")
 )
 
 var topicSSESlots = make(chan struct{}, topicMaxGlobalSubs)
@@ -109,13 +110,14 @@ func (cur topicCursor) String() string {
 	return cur.gen + ":" + strconv.FormatUint(cur.id, 10)
 }
 
-func newTopicGeneration() string {
-	var buf [8]byte
+// newTopicGeneration 生成 128-bit 随机 generation; rand 失败直接报错拒绝建
+// topic (fail closed), 不降级时间戳 (可预测且长度不定, 双审 v2.5.2 共识)。
+func newTopicGeneration() (string, error) {
+	var buf [16]byte
 	if _, err := rand.Read(buf[:]); err != nil {
-		// crypto/rand 失败极罕见; 退化为纳秒时间戳, 仍保证重建后大概率不同。
-		return strconv.FormatInt(time.Now().UnixNano(), 16)
+		return "", fmt.Errorf("generate topic generation: %w", err)
 	}
-	return hex.EncodeToString(buf[:])
+	return hex.EncodeToString(buf[:]), nil
 }
 
 func newTopicBroker() *topicBroker {
@@ -143,7 +145,11 @@ func (b *topicBroker) state(topic string) (*topicState, error) {
 		if len(b.topics) >= topicMaxTopics {
 			return nil, errTopicTooManyTopics
 		}
-		st = &topicState{gen: newTopicGeneration(), subs: make(map[chan topicMsg]struct{})}
+		gen, err := newTopicGeneration()
+		if err != nil {
+			return nil, err
+		}
+		st = &topicState{gen: gen, subs: make(map[chan topicMsg]struct{})}
 		b.topics[topic] = st
 	}
 	st.lastSeen = b.now()
@@ -185,6 +191,10 @@ func (b *topicBroker) publish(topic string, payload json.RawMessage) (topicMsg, 
 	st.pubTimes = append(st.pubTimes, now)
 
 	b.pruneLocked(st)
+	if st.nextID == ^uint64(0) {
+		// 同 generation 内 ID 回绕会重用, 拒绝发布 (双审 v2.5.2 GPT)。
+		return topicMsg{}, len(st.subs), errTopicIDExhausted
+	}
 	st.nextID++
 	msg := topicMsg{ID: st.nextID, Gen: st.gen, TS: now.Unix(), Data: payload}
 	st.ring = append(st.ring, msg)
@@ -219,14 +229,15 @@ func validateCursorLocked(st *topicState, cur topicCursor) error {
 	if cur.gen != st.gen || cur.id > st.nextID {
 		return errTopicBadCursor
 	}
-	if cur.id > 0 {
-		oldest := st.nextID + 1
-		if len(st.ring) > 0 {
-			oldest = st.ring[0].ID
-		}
-		if cur.id+1 < oldest {
+	// gen:0 同样受过期检查 (id=0 表示一条没收到, ring 已裁剪即漏消息);
+	// ring 空但 nextID 已推进 = 消息全被 TTL 清掉, 同样 410 (双审 v2.5.2 共识)。
+	if len(st.ring) > 0 {
+		oldest := st.ring[0].ID
+		if oldest > 0 && cur.id < oldest-1 {
 			return errTopicCursorExpired
 		}
+	} else if cur.id < st.nextID {
+		return errTopicCursorExpired
 	}
 	return nil
 }
@@ -370,14 +381,14 @@ func writeSSEFrame(w *bufio.Writer, m topicMsg) error {
 }
 
 // parseCursor 严格解析游标 generation:id: 空=无游标; 纯数字旧游标拒绝
-// (无法区分生命周期); generation 须 16 位小写 hex, id 须纯 ASCII 数字
+// (无法区分生命周期); generation 须 32 位小写 hex (128-bit), id 须纯 ASCII 数字
 // (拒 +1/负数/空格/溢出, 不静默回退全量重放)。
 func parseCursor(v string) (topicCursor, error) {
 	if v == "" {
 		return topicCursor{}, nil
 	}
 	gen, idStr, ok := strings.Cut(v, ":")
-	if !ok || len(gen) != 16 || idStr == "" || len(idStr) > 20 {
+	if !ok || len(gen) != 32 || idStr == "" || len(idStr) > 20 {
 		return topicCursor{}, errTopicBadCursor
 	}
 	for i := 0; i < len(gen); i++ {
@@ -420,6 +431,9 @@ func topicRoutes(router fiber.Router) {
 		if errors.Is(err, errTopicTooManyTopics) {
 			return topicFail(c, fiber.StatusTooManyRequests, "topic limit reached")
 		}
+		if errors.Is(err, errTopicIDExhausted) {
+			return topicFail(c, fiber.StatusInsufficientStorage, "topic message ID exhausted")
+		}
 		if errors.Is(err, errTopicRateLimited) {
 			return topicFail(c, fiber.StatusTooManyRequests, "publish rate limited")
 		}
@@ -458,33 +472,38 @@ func topicRoutes(router fiber.Router) {
 		releaseSlot := func() { slotOnce.Do(func() { <-topicSSESlots }) }
 		ch, replay, err := globalTopicBroker.subscribe(topic, since)
 		if err != nil {
+			// 失败必须在此 return, 不得带 nil ch 继续挂 watchdog/流回调
+			// (双审 v2.5.2 Gemini; 旧结构各分支虽都 return 但脆弱易漏)。
 			releaseSlot()
-		}
-		if errors.Is(err, errTopicCursorExpired) {
-			return topicFail(c, fiber.StatusGone, "cursor expired, resync without Last-Event-ID")
-		}
-		if errors.Is(err, errTopicBadCursor) {
-			return topicFail(c, fiber.StatusBadRequest, "invalid Last-Event-ID")
-		}
-		if errors.Is(err, errTopicTooManyTopics) || errors.Is(err, errTopicTooManyListeners) {
-			return topicFail(c, fiber.StatusTooManyRequests, "subscriber limit reached")
-		}
-		if err != nil {
-			return topicFail(c, fiber.StatusInternalServerError, "subscribe failed")
+			switch {
+			case errors.Is(err, errTopicCursorExpired):
+				return topicFail(c, fiber.StatusGone, "cursor expired, resync without Last-Event-ID")
+			case errors.Is(err, errTopicBadCursor):
+				return topicFail(c, fiber.StatusBadRequest, "invalid Last-Event-ID")
+			case errors.Is(err, errTopicTooManyTopics), errors.Is(err, errTopicTooManyListeners):
+				return topicFail(c, fiber.StatusTooManyRequests, "subscriber limit reached")
+			default:
+				return topicFail(c, fiber.StatusInternalServerError, "subscribe failed")
+			}
 		}
 		c.Set("Content-Type", "text/event-stream")
 		c.Set("Cache-Control", "no-cache")
 		c.Set("Connection", "keep-alive")
 		c.Set("X-Accel-Buffering", "no")
-		var started int32
+		// CAS 三态: 0=PENDING 1=STARTED 2=TIMED_OUT。watchdog 与流回调竞争
+		// 启动权, 只有一个 CAS 成功; Load/Store 非状态转换, 存在 watchdog 已
+		// 释放槽位而流仍启动的竞态, 可击穿全局上限 (双审 v2.5.2 共识)。
+		var streamState int32
 		watchdog := time.AfterFunc(30*time.Second, func() {
-			if atomic.LoadInt32(&started) == 0 {
+			if atomic.CompareAndSwapInt32(&streamState, 0, 2) {
 				globalTopicBroker.unsubscribe(topic, ch)
 				releaseSlot()
 			}
 		})
 		c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
-			atomic.StoreInt32(&started, 1)
+			if !atomic.CompareAndSwapInt32(&streamState, 0, 1) {
+				return // watchdog 已回收, 不得再占用订阅/槽位
+			}
 			watchdog.Stop()
 			defer releaseSlot()
 			defer globalTopicBroker.unsubscribe(topic, ch)
