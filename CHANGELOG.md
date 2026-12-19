@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.5.5 (2026-12-20)
+- Security/Test: randRead 改 broker 实例注入 (去包级全局), 部分读/短读故障注入; SSE lease 统一 cleanup 恰好一次 + watchdog/stream 并发槽位断言测试; streamState 具名常量。双审 v2.5.4 驳回项补齐。
+
 ## v2.5.4 (2026-12-20)
 - Test: rand 故障注入 (generation 失败关闭不留状态) 与 SSE watchdog/stream CAS 并发竞态回归测试; streamState 抽为可测类型。GPT v2.5.3 复审有条件通过项补齐。
 

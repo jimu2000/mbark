@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.5.5 (2026-12-20)
+- Security/Test: randRead as broker instance injection (no package global), partial/short-read fault injection; SSE lease unified exactly-once cleanup + watchdog/stream concurrency slot assertions; named streamState constants. Completes dual-review v2.5.4 rejection items.
+
 ## v2.5.4 (2026-12-20)
 - Test: rand failure injection (generation fail-closed, no state left) and SSE watchdog/stream CAS race regression tests; streamState extracted as testable type. Completes GPT v2.5.3 conditional-pass items.
 

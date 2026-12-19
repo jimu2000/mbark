@@ -319,17 +319,30 @@ func TestTopicIDExhaustion(t *testing.T) {
 	}
 }
 
-// rand 故障注入: generation 生成失败须拒绝建 topic 且不留状态 (GPT v2.5.3 复审)。
+// rand 故障注入: 全零失败与部分读都须拒绝建 topic 且不留状态 (双审 v2.5.4)。
 func TestTopicGenerationFailsClosed(t *testing.T) {
-	orig := topicRandRead
-	topicRandRead = func([]byte) (int, error) { return 0, errors.New("rand unavailable") }
-	defer func() { topicRandRead = orig }()
-	b := newTopicBroker()
-	if _, _, err := b.publish("t", json.RawMessage(`{}`)); err == nil {
-		t.Fatal("publish must fail when rand fails")
+	cases := []struct {
+		name string
+		fn   func([]byte) (int, error)
+	}{
+		{"error_zero", func([]byte) (int, error) { return 0, errors.New("rand unavailable") }},
+		{"partial_read_err", func(p []byte) (int, error) { return len(p) / 2, io.ErrUnexpectedEOF }},
+		{"partial_read_no_err", func(p []byte) (int, error) { return len(p) / 2, nil }},
 	}
-	if len(b.topics) != 0 {
-		t.Fatal("failed generation must not leave topic state")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newTopicBroker()
+			b.randRead = tc.fn
+			if _, _, err := b.publish("t", json.RawMessage(`{}`)); err == nil {
+				t.Fatalf("%s: publish must fail when rand fails", tc.name)
+			}
+			b.mu.Lock()
+			n := len(b.topics)
+			b.mu.Unlock()
+			if n != 0 {
+				t.Fatalf("%s: failed generation must not leave topic state, got %d", tc.name, n)
+			}
+		})
 	}
 }
 
@@ -358,6 +371,51 @@ func TestTopicStreamStateCASRace(t *testing.T) {
 		}
 		if st.claimStart() || st.claimTimeout() {
 			t.Fatalf("round %d: settled state must reject both claims", i)
+		}
+	}
+}
+
+// watchdog 超时与流回调并发: cleanup (退订+槽位) 恰好一次, 槽位不越界不泄漏。
+func TestTopicStreamLeaseCleanupExactlyOnce(t *testing.T) {
+	for i := 0; i < 500; i++ {
+		b := newTopicBroker()
+		ch, _, err := b.subscribe("t", topicCursor{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		slots := make(chan struct{}, 1)
+		slots <- struct{}{}
+		var cleanups int32
+		lease := &topicStreamLease{cleanup: func() {
+			atomic.AddInt32(&cleanups, 1)
+			b.unsubscribe("t", ch)
+			<-slots
+		}}
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() { defer wg.Done(); lease.timeout() }()
+		go func() {
+			defer wg.Done()
+			if lease.claimStart() {
+				lease.finish()
+			}
+		}()
+		wg.Wait()
+		lease.finish() // 迟到 finish 也不得重复 cleanup
+		if cleanups != 1 {
+			t.Fatalf("round %d: cleanup must run exactly once, got %d", i, cleanups)
+		}
+		if len(slots) != 0 {
+			t.Fatalf("round %d: slot leaked", i)
+		}
+		b.mu.Lock()
+		subs := 0
+		if st, ok := b.topics["t"]; ok {
+			subs = len(st.subs)
+		}
+		b.mu.Unlock()
+		if subs != 0 {
+			t.Fatalf("round %d: subscription leaked", i)
 		}
 	}
 }

@@ -91,9 +91,10 @@ type topicState struct {
 }
 
 type topicBroker struct {
-	mu     sync.Mutex
-	topics map[string]*topicState
-	now    func() time.Time // 测试可注入
+	mu       sync.Mutex
+	topics   map[string]*topicState
+	now      func() time.Time          // 测试可注入
+	randRead func([]byte) (int, error) // 实例注入, 故障测试只改本 broker (双审 v2.5.4 GPT)
 }
 
 // topicCursor 游标 = generation:id; present=false 表示无游标(新订阅)。
@@ -112,12 +113,12 @@ func (cur topicCursor) String() string {
 
 // newTopicGeneration 生成 128-bit 随机 generation; rand 失败直接报错拒绝建
 // topic (fail closed), 不降级时间戳 (可预测且长度不定, 双审 v2.5.2 共识)。
-// topicRandRead 可注入, 供故障注入测试 (不得并行改)。
-var topicRandRead = rand.Read
-
-func newTopicGeneration() (string, error) {
+func newTopicGeneration(randRead func([]byte) (int, error)) (string, error) {
 	var buf [16]byte
-	if _, err := topicRandRead(buf[:]); err != nil {
+	if n, err := randRead(buf[:]); err != nil || n != len(buf) {
+		if err == nil {
+			err = fmt.Errorf("short read %d/%d", n, len(buf))
+		}
 		return "", fmt.Errorf("generate topic generation: %w", err)
 	}
 	return hex.EncodeToString(buf[:]), nil
@@ -128,16 +129,42 @@ func newTopicGeneration() (string, error) {
 // 已释放槽位而流仍启动的竞态, 可击穿全局上限 (双审 v2.5.2 共识)。
 type topicStreamState int32
 
+const (
+	topicStreamPending  topicStreamState = 0
+	topicStreamStarted  topicStreamState = 1
+	topicStreamTimedOut topicStreamState = 2
+)
+
 func (s *topicStreamState) claimStart() bool {
-	return atomic.CompareAndSwapInt32((*int32)(s), 0, 1)
+	return atomic.CompareAndSwapInt32((*int32)(s), int32(topicStreamPending), int32(topicStreamStarted))
 }
 
 func (s *topicStreamState) claimTimeout() bool {
-	return atomic.CompareAndSwapInt32((*int32)(s), 0, 2)
+	return atomic.CompareAndSwapInt32((*int32)(s), int32(topicStreamPending), int32(topicStreamTimedOut))
 }
 
+// topicStreamLease 统一 SSE 生命周期: watchdog 超时与流回调竞争启动权,
+// cleanup (退订+释放槽位) 经 sync.Once 恰好执行一次 (双审 v2.5.4 共识)。
+type topicStreamLease struct {
+	state   topicStreamState
+	once    sync.Once
+	cleanup func()
+}
+
+func (l *topicStreamLease) claimStart() bool { return l.state.claimStart() }
+
+func (l *topicStreamLease) timeout() bool {
+	if !l.state.claimTimeout() {
+		return false
+	}
+	l.finish()
+	return true
+}
+
+func (l *topicStreamLease) finish() { l.once.Do(l.cleanup) }
+
 func newTopicBroker() *topicBroker {
-	return &topicBroker{topics: make(map[string]*topicState), now: time.Now}
+	return &topicBroker{topics: make(map[string]*topicState), now: time.Now, randRead: rand.Read}
 }
 
 var globalTopicBroker = newTopicBroker()
@@ -161,7 +188,7 @@ func (b *topicBroker) state(topic string) (*topicState, error) {
 		if len(b.topics) >= topicMaxTopics {
 			return nil, errTopicTooManyTopics
 		}
-		gen, err := newTopicGeneration()
+		gen, err := newTopicGeneration(b.randRead)
 		if err != nil {
 			return nil, err
 		}
@@ -506,20 +533,17 @@ func topicRoutes(router fiber.Router) {
 		c.Set("Cache-Control", "no-cache")
 		c.Set("Connection", "keep-alive")
 		c.Set("X-Accel-Buffering", "no")
-		var streamState topicStreamState
-		watchdog := time.AfterFunc(30*time.Second, func() {
-			if streamState.claimTimeout() {
-				globalTopicBroker.unsubscribe(topic, ch)
-				releaseSlot()
-			}
-		})
+		lease := &topicStreamLease{cleanup: func() {
+			globalTopicBroker.unsubscribe(topic, ch)
+			releaseSlot()
+		}}
+		watchdog := time.AfterFunc(30*time.Second, func() { lease.timeout() })
 		c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
-			if !streamState.claimStart() {
+			if !lease.claimStart() {
 				return // watchdog 已回收, 不得再占用订阅/槽位
 			}
 			watchdog.Stop()
-			defer releaseSlot()
-			defer globalTopicBroker.unsubscribe(topic, ch)
+			defer lease.finish()
 			for _, m := range replay {
 				if err := writeSSEFrame(w, m); err != nil {
 					return
