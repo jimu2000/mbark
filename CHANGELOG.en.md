@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.5.11 (2026-12-20)
+- Security/Test: topicRoutesWithBroker independent broker injection, atomic.Int64 counters, global-unpolluted assertion. Completes dual-review v2.5.10 consensus.
+
 ## v2.5.10 (2026-12-20)
 - Security/Test: slots and acquire/release counters owned by broker instance, handler captures instance; test asserts independent broker delta balance. Completes dual-review v2.5.9 consensus.
 

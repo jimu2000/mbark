@@ -494,37 +494,32 @@ func TestTopicStreamLeaseRaceBothOutcomes(t *testing.T) {
 	t.Logf("startWins=%d timeoutWins=%d", startWins, timeoutWins)
 }
 
-// 路由层集成: 真实 410 过期游标经真实 releaseSlot 归还全局槽位, 多次不泄漏。
-// topicRouteTestMu 隔离全局槽位计数断言, 防并发路由活动污染增量 (双审 v2.5.8 GPT)。
 var topicRouteTestMu sync.Mutex
 
+// 路由层集成: 独立 broker 注入, 真实 410 槽位 acquire→release, 全局不受污染。
 func TestTopicSubscribeFailureReleasesSlot(t *testing.T) {
 	topicRouteTestMu.Lock()
 	defer topicRouteTestMu.Unlock()
 	secret := strings.Repeat("s", 40)
 	t.Setenv("MBARK_TOPIC_SECRET", secret)
-	oldBroker := globalTopicBroker
-	globalTopicBroker = newTopicBroker()
-	t.Cleanup(func() { globalTopicBroker = oldBroker })
+	broker := newTopicBroker()
 	now := time.Unix(6000000, 0)
-	globalTopicBroker.now = func() time.Time { return now }
-	first, _, err := globalTopicBroker.publish("muse-2", json.RawMessage(`{}`))
+	broker.now = func() time.Time { return now }
+	first, _, err := broker.publish("muse-2", json.RawMessage(`{}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(topicRingTTL + time.Second)
-	if _, _, err := globalTopicBroker.publish("muse-2", json.RawMessage(`{}`)); err != nil {
+	if _, _, err := broker.publish("muse-2", json.RawMessage(`{}`)); err != nil {
 		t.Fatal(err)
 	}
-	// gen:0 已过期 (id=1 被 prune), subscribe 必 410 且先占槽位后归还
 	app := fiber.New()
-	topicRoutes(app)
+	topicRoutesWithBroker(app, broker)
 	sub := topicToken(secret, "sub", "muse-2")
-	if len(globalTopicBroker.slots) != 0 {
-		t.Fatalf("precondition: slots must start empty, got %d", len(globalTopicBroker.slots))
+	globalAcq0 := globalTopicBroker.acquired.Load()
+	if len(broker.slots) != 0 {
+		t.Fatalf("precondition: slots must start empty, got %d", len(broker.slots))
 	}
-	acq0 := atomic.LoadInt64(&globalTopicBroker.acquired)
-	rel0 := atomic.LoadInt64(&globalTopicBroker.released)
 	for i := 0; i < 5; i++ {
 		req := httptest.NewRequest("GET", "/topic/muse-2/subscribe?since="+first.Gen+":0", nil)
 		req.Header.Set("Authorization", "Bearer "+sub)
@@ -536,20 +531,14 @@ func TestTopicSubscribeFailureReleasesSlot(t *testing.T) {
 		if resp.StatusCode != fiber.StatusGone {
 			t.Fatalf("want 410 expired cursor, got %d", resp.StatusCode)
 		}
-		if len(globalTopicBroker.slots) != 0 {
-			t.Fatalf("slot leaked after 410: %d", len(globalTopicBroker.slots))
+		if len(broker.slots) != 0 {
+			t.Fatalf("slot leaked after 410: %d", len(broker.slots))
 		}
 	}
-	// 证明 acquire→release 真实发生且各 5 次, 不是根本没占槽位
-	if d := atomic.LoadInt64(&globalTopicBroker.acquired) - acq0; d != 5 {
-		t.Fatalf("acquired delta=%d want 5", d)
+	if broker.acquired.Load() != 5 || broker.released.Load() != 5 {
+		t.Fatalf("acquire/release must be 5/5, got %d/%d", broker.acquired.Load(), broker.released.Load())
 	}
-	if d := atomic.LoadInt64(&globalTopicBroker.released) - rel0; d != 5 {
-		t.Fatalf("released delta=%d want 5", d)
-	}
-	acqDelta := atomic.LoadInt64(&globalTopicBroker.acquired) - acq0
-	relDelta := atomic.LoadInt64(&globalTopicBroker.released) - rel0
-	if acqDelta != relDelta {
-		t.Fatalf("acquired/released delta must balance: acq=%d rel=%d", acqDelta, relDelta)
+	if globalTopicBroker.acquired.Load() != globalAcq0 {
+		t.Fatal("global broker must not be polluted by independent test broker")
 	}
 }
