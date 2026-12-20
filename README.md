@@ -1,5 +1,9 @@
 # mbark v2.5.11
 
+[![Telegram](https://img.shields.io/badge/Telegram-Group-26A5E4?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/+r28QOzgdNVUwYTAx)
+
+**Telegram group: [https://t.me/+r28QOzgdNVUwYTAx](https://t.me/+r28QOzgdNVUwYTAx)**
+
 > Bark 加密推送 + topic pub-sub 长连唤醒（SSE），零轮询省 token。Fork of [Finb/bark-server](https://github.com/Finb/bark-server) (MIT, copyright preserved). Contact: rrn@muse.ai
 
 ## mbark 新增 / What's new
@@ -19,6 +23,7 @@
 ### For Docker User
 
 ![Docker Automated build](https://img.shields.io/docker/automated/finab/bark-server.svg) ![Image Size](https://img.shields.io/docker/image-size/finab/bark-server?sort=date) ![License](https://img.shields.io/github/license/finb/bark-server)
+
 
 The docker image is already available, you can use the following command to run the bark server:
 
