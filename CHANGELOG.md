@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.5.12 (2026-12-25)
+- Security/Deps: Go 依赖漏洞扫描 (govulncheck 可达性 + OSV 全量 35 依赖)。修复 x/net v0.59.0→v0.65.0 (9 项 GO-2026 公告, 含可达的 IDNA/ReverseProxy CPU 消耗), klauspost/compress v1.20.0→v1.21.0 (GO-2026-6865 panic, 可达), mcp-go v1.1.0→v1.10.0 (GO-2026-6911 SSRF, 模块级未调用), x/sys/x/text 随升, 新增 x/time。go 指令 1.26.0→1.26.12 修复标准库 34 项可达公告。升级后 govulncheck 零漏洞, OSV 36 依赖全干净。其余依赖 (fiber/json-iterator/jwt/fasthttp/mysql/bbolt 等) 无已知公告匹配。
+
 ## v2.5.11 (2026-12-20)
 - Security/Test: topicRoutesWithBroker 独立 broker 注入, 计数改 atomic.Int64, 全局不受污染对照断言。双审 v2.5.10 共识补齐。
 
