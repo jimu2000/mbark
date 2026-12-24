@@ -19,3 +19,5 @@ dist
 # mbark: never commit APNs keys
 *.p8
 *.pem
+deploy/*.p8
+deploy/*.pem
