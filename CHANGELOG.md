@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.5.13 (2026-12-25)
+- Docs: 中文文档补全（老四稿验收合并）: README.zh.md 全文、docs/API_V2.zh.md、docs/MCP.zh.md，README 互链。纯文档，无代码变更。
+
 ## v2.5.12 (2026-12-25)
 - Security/Deps: Go 依赖漏洞扫描 (govulncheck 可达性 + OSV 全量 35 依赖)。修复 x/net v0.59.0→v0.65.0 (9 项 GO-2026 公告, 含可达的 IDNA/ReverseProxy CPU 消耗), klauspost/compress v1.20.0→v1.21.0 (GO-2026-6865 panic, 可达), mcp-go v1.1.0→v1.10.0 (GO-2026-6911 SSRF, 模块级未调用), x/sys/x/text 随升, 新增 x/time。go 指令 1.26.0→1.26.12 修复标准库 34 项可达公告。升级后 govulncheck 零漏洞, OSV 36 依赖全干净。其余依赖 (fiber/json-iterator/jwt/fasthttp/mysql/bbolt 等) 无已知公告匹配。
 

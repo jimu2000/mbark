@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.5.13 (2026-12-25)
+- Docs: complete Chinese docs (README.zh.md, docs/API_V2.zh.md, docs/MCP.zh.md) with cross-links. Docs only, no code change.
+
 ## v2.5.12 (2026-12-25)
 - Security/Deps: Go dependency vulnerability scan (govulncheck reachability + OSV over all 35 deps). Fixed x/net v0.59.0→v0.65.0 (9 GO-2026 advisories incl. reachable IDNA/ReverseProxy CPU exhaustion), klauspost/compress v1.20.0→v1.21.0 (GO-2026-6865 panic, reachable), mcp-go v1.1.0→v1.10.0 (GO-2026-6911 SSRF, module-level, not called), x/sys/x/text bumped along, x/time added. go directive 1.26.0→1.26.12 fixes 34 reachable stdlib advisories. After upgrade govulncheck reports no vulnerabilities and OSV is clean for all 36 deps. Remaining deps (fiber/json-iterator/jwt/fasthttp/mysql/bbolt etc.) match no known advisory.
 
