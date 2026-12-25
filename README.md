@@ -1,4 +1,4 @@
-# mbark v2.5.12
+# mbark v2.5.13
 
 [![Telegram](https://img.shields.io/badge/Telegram-Group-26A5E4?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/+r28QOzgdNVUwYTAx)
 
@@ -82,6 +82,7 @@ Just run the server with `-dsn=user:pass@tcp(mysql_host)/bark`, it will use MySQ
 
 ## Others
 
-* [API_V2.md](docs/API_V2.md).
-* [MCP.md](docs/MCP.md).
+* [API_V2.md](docs/API_V2.md) · [中文](docs/API_V2.zh.md)
+* [MCP.md](docs/MCP.md) · [中文](docs/MCP.zh.md)
+* [README.zh.md](README.zh.md)
 
