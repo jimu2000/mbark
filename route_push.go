@@ -76,7 +76,7 @@ func routeDoPushV1(c *fiber.Ctx) error {
 	// parse url path (highest priority)
 	pathParams, err := extractUrlPathParams(c)
 	if err != nil {
-		return c.Status(400).JSON(failed(400, "url path parse failed: %v", err))
+		return c.Status(400).JSON(failed(400, "url path parse failed"))
 	}
 	for key, val := range pathParams {
 		params[key] = val
@@ -93,7 +93,7 @@ func routeDoPushV2(c *fiber.Ctx) error {
 	params := make(map[string]interface{})
 	// parse body
 	if err := c.BodyParser(&params); err != nil && err != fiber.ErrUnprocessableEntity {
-		return c.Status(400).JSON(failed(400, "request bind failed: %v", err))
+		return c.Status(400).JSON(failed(400, "request bind failed"))
 	}
 	// parse query args (medium priority)
 	c.Request().URI().QueryArgs().VisitAll(func(key, value []byte) {
@@ -102,7 +102,7 @@ func routeDoPushV2(c *fiber.Ctx) error {
 	// parse url path (highest priority)
 	pathParams, err := extractUrlPathParams(c)
 	if err != nil {
-		return c.Status(400).JSON(failed(400, "url path parse failed: %v", err))
+		return c.Status(400).JSON(failed(400, "url path parse failed"))
 	}
 	for key, val := range pathParams {
 		params[key] = val
@@ -167,7 +167,7 @@ func routeDoPushV2(c *fiber.Ctx) error {
 				mu.Lock()
 				result[i] = make(map[string]interface{})
 				if err != nil {
-					result[i]["message"] = err.Error()
+					result[i]["message"] = "push failed"
 				}
 				result[i]["code"] = code
 				result[i]["device_key"] = deviceKeys[i]
@@ -262,7 +262,7 @@ func push(params map[string]interface{}) (int, error) {
 
 	deviceRecord, err := db.DeviceTokenByKey(msg.DeviceKey)
 	if err != nil {
-		return 400, fmt.Errorf("failed to get device token: %v", err)
+		return 400, fmt.Errorf("failed to get device token")
 	}
 
 	msg.DeviceToken = deviceRecord.Token
@@ -275,7 +275,7 @@ func push(params map[string]interface{}) (int, error) {
 		_, _ = db.SaveDeviceTokenByKey(msg.DeviceKey, "", deviceRecord.Type)
 	}
 	if err != nil {
-		return 500, fmt.Errorf("push failed: %v", err)
+		return 500, fmt.Errorf("push failed")
 	}
 	return 200, nil
 }

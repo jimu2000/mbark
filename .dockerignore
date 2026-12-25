@@ -2,3 +2,7 @@
 dist
 *.p8
 *.pem
+*.db
+data/
+*.test
+*.out

@@ -37,11 +37,11 @@ func doRegister(c *fiber.Ctx, compat bool) error {
 	var deviceInfo DeviceInfo
 	if compat {
 		if err := c.QueryParser(&deviceInfo); err != nil {
-			return c.Status(400).JSON(failed(400, "request bind failed1: %v", err))
+			return c.Status(400).JSON(failed(400, "request bind failed"))
 		}
 	} else {
 		if err := c.BodyParser(&deviceInfo); err != nil {
-			return c.Status(400).JSON(failed(400, "request bind failed2: %v", err))
+			return c.Status(400).JSON(failed(400, "request bind failed"))
 		}
 	}
 
@@ -68,7 +68,7 @@ func doRegister(c *fiber.Ctx, compat bool) error {
 		deviceType = database.DeviceTypeIOS
 	}
 	if deviceType != database.DeviceTypeIOS && deviceType != database.DeviceTypeWatchOS {
-		return c.Status(400).JSON(failed(400, "invalid device type: %s", deviceInfo.DeviceType))
+		return c.Status(400).JSON(failed(400, "invalid device type"))
 	}
 	deviceInfo.DeviceType = deviceType
 
@@ -81,7 +81,7 @@ func doRegister(c *fiber.Ctx, compat bool) error {
 	}
 	if err != nil {
 		logger.Errorf("device registration failed: %v", err)
-		return c.Status(500).JSON(failed(500, "device registration failed: %v", err))
+		return c.Status(500).JSON(failed(500, "device registration failed"))
 	}
 	deviceInfo.DeviceKey = newKey
 

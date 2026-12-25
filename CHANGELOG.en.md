@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.5.14 (2026-12-25)
+- Security: audit recheck fixes. Access log drops ${path} (device_key/MCP key no longer logged, route template only); per-IP rate limits register 30/min, push/mcp/topic 600/min (MBARK_RATE_REGISTER_PER_MIN/MBARK_RATE_PUSH_PER_MIN, 0 disables); 1MiB body limit; error responses no longer echo internal errors; batch push default cap 100 (flag default was -1); .dockerignore adds *.db/data.
+
 ## v2.5.13 (2026-12-25)
 - Docs: complete Chinese docs (README.zh.md, docs/API_V2.zh.md, docs/MCP.zh.md) with cross-links. Docs only, no code change.
 

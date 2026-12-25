@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -66,14 +67,79 @@ func registerRouteWithWeight(name string, weight int, f func(router fiber.Router
 	})
 }
 
+// mbark audit v2.5.14: per-IP fixed-window limiter for abuse-prone routes.
+// Defaults: register 30/min, push/mcp/topic-publish 600/min; env override
+// MBARK_RATE_REGISTER_PER_MIN / MBARK_RATE_PUSH_PER_MIN (0 disables).
+type rateBucket struct {
+	window time.Time
+	count  int
+}
+
+var rateMu sync.Mutex
+var rateBuckets = map[string]*rateBucket{}
+
+func rateLimitPerMin(env string, def int) int {
+	if v := os.Getenv(env); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			return n
+		}
+	}
+	return def
+}
+func rateLimited(key string, limit int) bool {
+	if limit <= 0 {
+		return false
+	}
+	now := time.Now().Truncate(time.Minute)
+	rateMu.Lock()
+	defer rateMu.Unlock()
+	// opportunistic cleanup
+	if len(rateBuckets) > 10000 {
+		for k, b := range rateBuckets {
+			if b.window.Before(now) {
+				delete(rateBuckets, k)
+			}
+		}
+	}
+	b := rateBuckets[key]
+	if b == nil || b.window.Before(now) {
+		b = &rateBucket{window: now}
+		rateBuckets[key] = b
+	}
+	b.count++
+	return b.count > limit
+}
+func rateLimitMiddleware() fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		path := c.Path()
+		isRegister := strings.HasSuffix(path, "/register") || strings.Contains(path, "/register/")
+		isPush := strings.HasSuffix(path, "/push") || strings.Contains(path, "/mcp") || strings.Contains(path, "/topic/")
+		// compat push: /<device_key>[/...] single-segment-ish, treat non-register GET/POST as push
+		if !isRegister && !isPush && c.Method() != fiber.MethodGet {
+			isPush = true
+		}
+		if isRegister {
+			if rateLimited("reg:"+c.IP(), rateLimitPerMin("MBARK_RATE_REGISTER_PER_MIN", 30)) {
+				return c.Status(429).JSON(failed(429, "too many requests"))
+			}
+		} else if isPush {
+			if rateLimited("push:"+c.IP(), rateLimitPerMin("MBARK_RATE_PUSH_PER_MIN", 600)) {
+				return c.Status(429).JSON(failed(429, "too many requests"))
+			}
+		}
+		return c.Next()
+	}
+}
+
 func routerSetup(router fiber.Router) {
 	routerOnce.Do(func() {
 		router.Use(fiberlogger.New(fiberlogger.Config{
-			Format:     "${time}     INFO    ${ip} -> [${status}] ${method} ${latency} ${route} => ${path}\n",
+			Format:     "${time}     INFO    ${ip} -> [${status}] ${method} ${latency} ${route}\n",
 			TimeFormat: "2006-01-02 15:04:05",
 			Output:     os.Stdout,
 		}))
 		router.Use(fiberrecover.New())
+		router.Use(rateLimitMiddleware())
 		sort.Sort(routes)
 		for _, r := range routes {
 			r.Func(router)
