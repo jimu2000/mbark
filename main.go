@@ -74,6 +74,7 @@ func createFiberApp(c *cli.Context, network string) *fiber.App {
 		ProxyHeader:       c.String("proxy-header"),
 		ReduceMemoryUsage: c.Bool("reduce-memory-usage"),
 		JSONEncoder:       jsoniter.Marshal,
+		BodyLimit:         1 << 20, // 1 MiB, audit v2.5.14
 		Network:           network,
 		ErrorHandler:      customErrorHandler,
 	})
@@ -86,7 +87,7 @@ func customErrorHandler(c *fiber.Ctx, err error) error {
 	}
 	return c.Status(code).JSON(CommonResp{
 		Code:      code,
-		Message:   err.Error(),
+		Message:   "request failed", // do not echo internal errors
 		Timestamp: time.Now().Unix(),
 	})
 }
@@ -284,7 +285,7 @@ func getAppFlags() []cli.Flag {
 			Name:    "max-batch-push-count",
 			Usage:   "Maximum number of batch pushes allowed, -1 means no limit",
 			EnvVars: []string{"BARK_SERVER_MAX_BATCH_PUSH_COUNT"},
-			Value:   -1,
+			Value:   100,
 			Action:  func(ctx *cli.Context, v int) error { SetMaxBatchPushCount(v); return nil },
 		},
 		&cli.IntFlag{

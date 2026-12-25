@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.5.14 (2026-12-25)
+- Security: 审计复核逐项修复。访问日志去掉 ${path}（device_key/MCP key 不再进日志，只留路由模板）；register 30/分、push/mcp/topic 600/分 per-IP 限速（MBARK_RATE_REGISTER_PER_MIN/MBARK_RATE_PUSH_PER_MIN 可调，0 关闭）；请求体上限 1MiB；错误响应不再回显内部 err；批量推送默认上限 100（原 flag 默认 -1 覆盖）；.dockerignore 补 *.db/data。
+
 ## v2.5.13 (2026-12-25)
 - Docs: 中文文档补全（老四稿验收合并）: README.zh.md 全文、docs/API_V2.zh.md、docs/MCP.zh.md，README 互链。纯文档，无代码变更。
 
